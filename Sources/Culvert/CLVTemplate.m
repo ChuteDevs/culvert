@@ -3,9 +3,9 @@
 
 #import "CLVTemplate.h"
 #import "CLVCrypto.h"
+#import "CLVProtocol.h"
 
-/// The most that fits into one UDP datagram.
-static const NSUInteger kMaxLength = 65507;
+static const NSUInteger kMaxLength = CLV_MAX_DATAGRAM_SIZE;
 
 /// Appends the bytes of one tag.
 typedef void (^Element)(NSMutableData *datagram);
@@ -170,7 +170,7 @@ static NSData *_Nullable ParseHex(NSString *text) {
 }
 
 - (NSData *)makeDatagram {
-    NSMutableData *datagram = [NSMutableData dataWithCapacity:_length];
+    NSMutableData *datagram = [NSMutableData data];
     for (Element element in _elements) {
         element(datagram);
     }

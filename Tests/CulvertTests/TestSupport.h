@@ -24,11 +24,15 @@ uint32_t TestMessageType(NSData *datagram);
 @property (nonatomic) int code;
 @property (nonatomic) int type;
 @property (nonatomic, nullable) NSData *data;
+/// Only after -read:.
+@property (nonatomic) BOOL isAuthenticated;
 @end
 
 @interface TestPeer : NSObject
 
 @property (nonatomic, readonly) culvert_tunnel *tunnel;
+@property (nonatomic, readonly) NSData *privateKey;
+@property (nonatomic, readonly) NSData *publicKey;
 /// IP packets that came out of the tunnel.
 @property (nonatomic, readonly) NSMutableArray<NSData *> *delivered;
 /// Everything this peer has sent through a TestLink, in order.
@@ -48,6 +52,10 @@ uint32_t TestMessageType(NSData *datagram);
 
 @end
 
+/// An initiation that anyone could make who knows this public key. The mac is
+/// valid, and the rest is random.
+NSData *TestForgedInitiation(const uint8_t *publicKey);
+
 /// Carries datagrams between two peers.
 @interface TestLink : NSObject
 
@@ -62,6 +70,9 @@ uint32_t TestMessageType(NSData *datagram);
 - (void)from:(TestPeer *)peer write:(NSData *)packet;
 /// Send one output of `peer` and carry everything that follows from it.
 - (void)from:(TestPeer *)peer send:(TestOutput *)output;
+/// Tick both peers every 250 ms and send a packet both ways once per second, on
+/// a network that takes `delay` seconds in each direction.
+- (void)runForSeconds:(NSUInteger)seconds withDelay:(double)delay;
 /// Tick both peers once per second.
 - (void)runForSeconds:(NSUInteger)seconds;
 - (void)runForSeconds:(NSUInteger)seconds each:(nullable void (^)(NSUInteger second))block;

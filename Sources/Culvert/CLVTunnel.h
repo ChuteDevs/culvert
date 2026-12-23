@@ -23,8 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic) uint16_t persistentKeepalive;
 
-/// The datagrams to send before the initiation that was just written.
-@property (nonatomic, readonly) NSMutableArray<NSData *> *preludes;
+/// The next datagram to send before the initiation that was just written.
+@property (nonatomic, readonly, nullable) NSData *nextPrelude;
+- (void)removeNextPrelude;
 
 - (nullable instancetype)initWithPrivateKey:(const uint8_t *)privateKey
                               peerPublicKey:(const uint8_t *)peerPublicKey
@@ -35,6 +36,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 
 - (BOOL)setPrivateKey:(const uint8_t *)privateKey presharedKey:(nullable const uint8_t *)presharedKey;
+
+/// See culvert_buffer_size.
+- (size_t)bufferSizeForPacketLength:(size_t)length;
 
 - (int)writePacket:(nullable const uint8_t *)packet
             length:(size_t)length
@@ -47,11 +51,12 @@ NS_ASSUME_NONNULL_BEGIN
              source:(nullable NSData *)source
                into:(uint8_t *)buffer
            capacity:(size_t)capacity
-               type:(int *)type;
+               type:(int *)type
+        isAuthentic:(BOOL *)isAuthentic;
 
 - (int)drainInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type;
 - (int)tickInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type;
-- (int)startHandshakeInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type;
+- (int)forceHandshakeInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type;
 
 @end
 

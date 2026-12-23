@@ -22,7 +22,7 @@
     uint8_t buffer[2048];
     int type = 0;
     int code = culvert_read(peer.tunnel, source.UTF8String, source.length, datagram.bytes, datagram.length,
-                            buffer, sizeof(buffer), &type);
+                            buffer, sizeof(buffer), &type, NULL);
     if (reply) {
         *reply = code > 0 ? [NSData dataWithBytes:buffer length:(NSUInteger)code] : nil;
     }
@@ -32,17 +32,19 @@
 #pragma mark - Arguments
 
 - (void)testMissingArguments {
-    uint8_t key[32] = {1}, buffer[CULVERT_MIN_BUFFER];
+    uint8_t key[32] = {1}, buffer[148];
     XCTAssertTrue(culvert_new(NULL, key, NULL, 0, 0, NULL) == NULL);
     XCTAssertTrue(culvert_new(key, NULL, NULL, 0, 0, NULL) == NULL);
 
     TestPeer *peer = [TestPeer pair][0];
     XCTAssertEqual(culvert_write(NULL, key, 1, buffer, sizeof(buffer), NULL), CULVERT_ERR_ARGUMENT);
     XCTAssertEqual(culvert_write(peer.tunnel, NULL, 1, buffer, sizeof(buffer), NULL), CULVERT_ERR_ARGUMENT);
-    XCTAssertEqual(culvert_read(peer.tunnel, NULL, 0, NULL, 1, buffer, sizeof(buffer), NULL), CULVERT_ERR_ARGUMENT);
+    XCTAssertEqual(culvert_read(peer.tunnel, NULL, 0, NULL, 1, buffer, sizeof(buffer), NULL, NULL),
+                   CULVERT_ERR_ARGUMENT);
     XCTAssertEqual(culvert_tick(peer.tunnel, NULL, 0, NULL), CULVERT_ERR_ARGUMENT);
     XCTAssertEqual(culvert_drain(NULL, buffer, sizeof(buffer), NULL), CULVERT_ERR_ARGUMENT);
     XCTAssertEqual(culvert_prelude_length(NULL), 0);
+    XCTAssertEqual(culvert_buffer_size(NULL, 1), 0);
     culvert_get_stats(peer.tunnel, NULL);
     culvert_set_persistent_keepalive(NULL, 1);
     culvert_free(NULL);
@@ -63,11 +65,11 @@ static void CollectLog(int level, const char *message, void *context) {
     culvert_derive_public_key(privateKey, publicKey);
 
     XCTAssertTrue(culvert_new(privateKey, zero, NULL, 0, 0, NULL) == NULL);
-    culvert_obfuscation parameters = {.h1 = "2"};
+    culvert_obfuscation parameters = {.h1 = "x"};
     XCTAssertTrue(culvert_new(privateKey, publicKey, NULL, 0, 0, &parameters) == NULL);
     XCTAssertEqualObjects(log, (@[
         @"0 the peer's public key is not valid",
-        @"0 obfuscation parameters rejected: h1 must be greater than 4",
+        @"0 obfuscation parameters rejected: h1 must be a 32-bit number or a range such as 100-200",
     ]));
 }
 
@@ -75,7 +77,7 @@ static void CollectLog(int level, const char *message, void *context) {
 
 - (void)testSmallBuffersConsumeNothing {
     NSArray<TestPeer *> *peers = [TestPeer pair];
-    uint8_t small[CULVERT_MIN_BUFFER - 1], buffer[2048];
+    uint8_t small[147], buffer[2048];
     int type = 0;
     XCTAssertEqual(culvert_force_handshake(peers[0].tunnel, small, sizeof(small), &type), CULVERT_ERR_BUFFER);
     XCTAssertEqual(culvert_tick(peers[0].tunnel, small, sizeof(small), &type), CULVERT_ERR_BUFFER);
@@ -87,13 +89,13 @@ static void CollectLog(int level, const char *message, void *context) {
 
     NSData *initiation = [peers[0] write:packet].data;
     XCTAssertEqual(culvert_read(peers[1].tunnel, NULL, 0, initiation.bytes, initiation.length,
-                                small, sizeof(small), &type),
+                                small, sizeof(small), &type, NULL),
                    CULVERT_ERR_BUFFER);
     NSData *response = [peers[1] read:initiation].data;
     XCTAssertEqual(response.length, 92);
 
     // The queued packet does not fit, so a keepalive confirms the session.
-    int length = culvert_read(peers[0].tunnel, NULL, 0, response.bytes, response.length, buffer, 1000, &type);
+    int length = culvert_read(peers[0].tunnel, NULL, 0, response.bytes, response.length, buffer, 1000, &type, NULL);
     XCTAssertEqual(length, 32);
     XCTAssertEqual(culvert_drain(peers[0].tunnel, buffer, 1000, &type), CULVERT_ERR_BUFFER);
     length = culvert_drain(peers[0].tunnel, buffer, sizeof(buffer), &type);
@@ -101,7 +103,7 @@ static void CollectLog(int level, const char *message, void *context) {
 
     NSData *datagram = [NSData dataWithBytes:buffer length:(NSUInteger)length];
     XCTAssertEqual(culvert_read(peers[1].tunnel, NULL, 0, datagram.bytes, datagram.length,
-                                buffer, packet.length - 1, &type),
+                                buffer, packet.length - 1, &type, NULL),
                    CULVERT_ERR_BUFFER);
     XCTAssertEqual(type, CULVERT_PACKET_NONE);
     XCTAssertEqualObjects([peers[1] read:datagram].data, packet);
@@ -137,38 +139,140 @@ static void CollectLog(int level, const char *message, void *context) {
     XCTAssertEqual(initiation.length, 148);
     XCTAssertEqual([link.b read:initiation].code, CULVERT_ERR_HANDSHAKE);
 
-    uint8_t buffer[CULVERT_MIN_BUFFER], presharedKey[32] = {7};
+    uint8_t buffer[148], presharedKey[32] = {7};
     int type = 0;
     culvert_tunnel *a = culvert_new(privateB, publicB, NULL, 0, 1, NULL);
     culvert_tunnel *b = culvert_new(privateB, publicA, presharedKey, 0, 2, NULL);
     XCTAssertEqual(culvert_set_private_key(a, privateA, presharedKey), CULVERT_OK);
     XCTAssertEqual(culvert_force_handshake(a, buffer, sizeof(buffer), &type), 148);
-    uint8_t response[CULVERT_MIN_BUFFER];
-    XCTAssertEqual(culvert_read(b, NULL, 0, buffer, 148, response, sizeof(response), &type), 92);
-    XCTAssertEqual(culvert_read(a, NULL, 0, response, 92, buffer, sizeof(buffer), &type), 32);
+    uint8_t response[148];
+    XCTAssertEqual(culvert_read(b, NULL, 0, buffer, 148, response, sizeof(response), &type, NULL), 92);
+    XCTAssertEqual(culvert_read(a, NULL, 0, response, 92, buffer, sizeof(buffer), &type, NULL), 32);
     culvert_free(a);
     culvert_free(b);
 }
 
+/// The peer is still the same, so what it sent before must not work again.
+- (void)testNewPrivateKeyKeepsReplayProtection {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    NSData *initiation = [peers[0] forceHandshake].data;
+    XCTAssertEqual([peers[1] read:initiation].code, 92);
+    XCTAssertEqual(culvert_set_private_key(peers[1].tunnel, peers[1].privateKey.bytes, NULL), CULVERT_OK);
+    XCTAssertEqual([peers[1] read:initiation].code, CULVERT_ERR_HANDSHAKE);
+    XCTAssertEqual([peers[1] read:[peers[0] forceHandshake].data].code, 92);
+}
+
+#pragma mark - Authentication
+
+- (void)testOnlyMessagesFromThePeerAreAuthenticated {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    NSData *initiation = [peers[0] forceHandshake].data;
+    TestOutput *response = [peers[1] read:initiation];
+    XCTAssertTrue(response.isAuthenticated);
+    XCTAssertFalse([peers[1] read:initiation].isAuthenticated);
+    XCTAssertFalse([peers[1] read:TestForgedInitiation(peers[1].publicKey.bytes)].isAuthenticated);
+
+    TestOutput *keepalive = [peers[0] read:response.data];
+    XCTAssertTrue(keepalive.isAuthenticated);
+    XCTAssertFalse([peers[0] read:response.data].isAuthenticated);
+    XCTAssertTrue([peers[1] read:keepalive.data].isAuthenticated);
+    XCTAssertFalse([peers[1] read:keepalive.data].isAuthenticated);
+
+    NSMutableData *changed = [[peers[0] write:TestPacket(1, 64)].data mutableCopy];
+    ((uint8_t *)changed.mutableBytes)[20] ^= 1;
+    XCTAssertFalse([peers[1] read:changed].isAuthenticated);
+
+    // From the peer, but not an IP packet.
+    TestOutput *output = [peers[1] read:[peers[0] write:[NSMutableData dataWithLength:40]].data];
+    XCTAssertEqual(output.code, CULVERT_ERR_PACKET);
+    XCTAssertTrue(output.isAuthenticated);
+}
+
+- (void)testCookieReplyIsNotForThePeer {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    uint8_t buffer[148];
+    int type = 0, length = 0;
+    bool authenticated = true;
+    for (int i = 0; i < 11; i++) {
+        NSData *forged = TestForgedInitiation(peers[1].publicKey.bytes);
+        length = culvert_read(peers[1].tunnel, "a", 1, forged.bytes, forged.length,
+                              buffer, sizeof(buffer), &type, &authenticated);
+        XCTAssertFalse(authenticated);
+    }
+    XCTAssertEqual(length, 64);
+    XCTAssertEqual(type, CULVERT_PACKET_COOKIE);
+}
+
 #pragma mark - Load
+
+/// Two peers of the same private key on one socket. The caller has to offer an
+/// initiation to both tunnels, and the first one answers with the cookie.
+- (void)testCookieWorksForAllTunnelsOnASocket {
+    uint8_t serverKey[32], serverPublicKey[32], clientKey[32], clientPublicKey[32], buffer[148];
+    culvert_generate_private_key(serverKey);
+    culvert_derive_public_key(serverKey, serverPublicKey);
+    culvert_generate_private_key(clientKey);
+    culvert_derive_public_key(clientKey, clientPublicKey);
+    culvert_tunnel *other = culvert_new(serverKey, serverPublicKey, NULL, 0, 1, NULL);
+    culvert_tunnel *right = culvert_new(serverKey, clientPublicKey, NULL, 0, 2, NULL);
+    culvert_tunnel *client = culvert_new(clientKey, serverPublicKey, NULL, 0, 3, NULL);
+    int type = 0;
+    for (int i = 0; i < 100; i++) {
+        NSData *forged = TestForgedInitiation(serverPublicKey);
+        NSString *source = [NSString stringWithFormat:@"%d", i];
+        culvert_read(other, source.UTF8String, source.length, forged.bytes, forged.length,
+                     buffer, sizeof(buffer), &type, NULL);
+        culvert_read(right, source.UTF8String, source.length, forged.bytes, forged.length,
+                     buffer, sizeof(buffer), &type, NULL);
+    }
+    uint8_t initiation[148];
+    XCTAssertEqual(culvert_force_handshake(client, initiation, sizeof(initiation), &type), 148);
+    XCTAssertEqual(culvert_read(other, "c", 1, initiation, 148, buffer, sizeof(buffer), &type, NULL), 64);
+    XCTAssertEqual(type, CULVERT_PACKET_COOKIE);
+    XCTAssertEqual(culvert_read(client, NULL, 0, buffer, 64, initiation, sizeof(initiation), &type, NULL), CULVERT_OK);
+
+    XCTAssertEqual(culvert_force_handshake(client, initiation, sizeof(initiation), &type), 148);
+    XCTAssertEqual(culvert_read(other, "c", 1, initiation, 148, buffer, sizeof(buffer), &type, NULL),
+                   CULVERT_ERR_HANDSHAKE);
+    XCTAssertEqual(culvert_read(right, "c", 1, initiation, 148, buffer, sizeof(buffer), &type, NULL), 92);
+    culvert_free(other);
+    culvert_free(right);
+    culvert_free(client);
+}
+
+- (void)testLimitWithACookie {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    NSData *reply = nil;
+    for (int i = 0; i < 11; i++) {
+        [self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"a" reply:&reply];
+    }
+    XCTAssertEqual([peers[0] read:reply].code, CULVERT_OK);
+    for (int i = 0; i < 10; i++) {
+        XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"a" reply:NULL], 92);
+    }
+    XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"a" reply:NULL],
+                   CULVERT_ERR_RATE_LIMITED);
+    TestClockAdvance(1.0);
+    XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"a" reply:NULL], 92);
+}
 
 - (void)testCookiesUnderLoad {
     NSArray<TestPeer *> *peers = [TestPeer pair];
     NSData *reply = nil;
     for (int i = 0; i < 10; i++) {
-        XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"192.0.2.1:1" reply:NULL], 92);
+        XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"192.0.2.1" reply:NULL], 92);
     }
     NSData *initiation = [peers[0] forceHandshake].data;
-    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1:1" reply:&reply], 64);
+    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1" reply:&reply], 64);
     XCTAssertEqual(TestMessageType(reply), 3);
 
     // Another source has its own limit.
-    XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"192.0.2.9:1" reply:NULL], 92);
+    XCTAssertEqual([self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"192.0.2.9" reply:NULL], 92);
 
     // The reply answers `initiation`, and there was a newer message since.
     XCTAssertEqual([peers[0] read:reply].code, CULVERT_ERR_PACKET);
     initiation = [peers[0] forceHandshake].data;
-    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1:1" reply:&reply], 64);
+    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1" reply:&reply], 64);
     NSMutableData *changed = [reply mutableCopy];
     ((uint8_t *)changed.mutableBytes)[40] ^= 1;
     XCTAssertEqual([peers[0] read:changed].code, CULVERT_ERR_PACKET);
@@ -177,11 +281,11 @@ static void CollectLog(int level, const char *message, void *context) {
     // With the cookie it goes through, but only from the same source.
     initiation = [peers[0] forceHandshake].data;
     for (int i = 0; i < 10; i++) {
-        [self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"192.0.2.2:1" reply:NULL];
+        [self deliver:[peers[0] forceHandshake].data to:peers[1] from:@"192.0.2.2" reply:NULL];
     }
     initiation = [peers[0] forceHandshake].data;
-    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.2:1" reply:NULL], 64);
-    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1:1" reply:NULL], 92);
+    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.2" reply:NULL], 64);
+    XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1" reply:NULL], 92);
 }
 
 - (void)testCookieExpires {

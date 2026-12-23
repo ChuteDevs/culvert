@@ -200,6 +200,15 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
     _previous = nil;
 }
 
+- (void)continueTimestampsOf:(CLVHandshake *)other {
+    memcpy(_lastSentTimestamp, other->_lastSentTimestamp, sizeof(_lastSentTimestamp));
+    memcpy(_lastReceivedTimestamp, other->_lastReceivedTimestamp, sizeof(_lastReceivedTimestamp));
+}
+
+- (BOOL)isWaitingWithLocalIndex:(uint32_t)localIndex {
+    return (_current && _current->_localIndex == localIndex) || (_previous && _previous->_localIndex == localIndex);
+}
+
 - (void)discardOldInitiation {
     if (_previous && CLVNow() - _previous->_sentAt >= CLV_REKEY_ATTEMPT_TIME) {
         _previous = nil;
@@ -237,7 +246,11 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
     [self appendMACsTo:message length:CLV_INITIATION_SIZE localIndex:localIndex];
 
     pending->_state = state;
-    _previous = _current;
+    // Without a current one, the previous one may still get its response: see
+    // -respondToInitiation:with:localIndex:.
+    if (_current) {
+        _previous = _current;
+    }
     _current = pending;
 
     CLVWipe(key, sizeof(key));
@@ -274,7 +287,11 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
 
     if (session) {
         *roundTripTime = CLVNow() - pending->_sentAt;
-        _current = nil;
+        // If this was for the previous one, go on with the current one: the peer
+        // may have it by now, and then it no longer uses this session.
+        if (pending == _current) {
+            _current = nil;
+        }
         _previous = nil;
     }
     return session;
@@ -284,7 +301,7 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
 
 - (CLVSession *)respondToInitiation:(const uint8_t *)initiation
                                with:(uint8_t *)response
-                         localIndex:(uint32_t)localIndex {
+                         localIndex:(uint32_t (^)(void))makeLocalIndex {
     NoiseState state = NoiseStart(_publicKey);
     uint8_t key[32];
     CLVSession *session = nil;
@@ -294,7 +311,7 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
                                   key:key
                         peerEphemeral:initiation + kInitiationEphemeral
                             peerIndex:CLVReadUInt32(initiation + 4)
-                           localIndex:localIndex];
+                           localIndex:makeLocalIndex()];
     }
     CLVWipe(key, sizeof(key));
     CLVWipe(&state, sizeof(state));

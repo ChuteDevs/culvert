@@ -4,6 +4,7 @@
 #ifndef CULVERT_H
 #define CULVERT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -36,8 +37,8 @@ enum {
     /// The peer has not answered for too long. Sessions and queued packets are
     /// gone. The next culvert_write starts over.
     CULVERT_ERR_EXPIRED = -5,
-    /// Too many handshake messages, and no usable source address to send a
-    /// cookie to.
+    /// Dropped because there were too many handshake messages: from this source,
+    /// or in total if `source` is NULL.
     CULVERT_ERR_RATE_LIMITED = -6,
 };
 
@@ -46,27 +47,27 @@ enum {
     CULVERT_PACKET_NONE = 0,
     /// Send it to the peer over UDP.
     CULVERT_PACKET_NETWORK = 1,
+    /// Only from culvert_read: send it to the sender of this datagram. That may
+    /// be anyone, so do not take the sender's address for the peer's.
+    CULVERT_PACKET_COOKIE = 2,
     /// An IPv4 packet from the peer.
     CULVERT_PACKET_IPV4 = 4,
     /// An IPv6 packet from the peer.
     CULVERT_PACKET_IPV6 = 6,
 };
 
-/// The most a datagram can be longer than the IP packet inside it.
-#define CULVERT_MAX_OVERHEAD 64
-
-/// The smallest `dst` that fits every handshake message.
-#define CULVERT_MIN_BUFFER 212
-
-/// AmneziaWG 1.0 and 1.5 parameters. A field that is zero or NULL keeps the
-/// WireGuard default. Both peers must agree on `s1`-`s4` and `h1`-`h4`.
+/// AmneziaWG 1.0 and 1.5 parameters. A number that is 0 and a text that is NULL
+/// or empty keep the WireGuard default. Both peers must agree on `s1`-`s4` and `h1`-`h4`.
 typedef struct {
     /// Number of random datagrams to send before a handshake, and their size.
     uint16_t jc, jmin, jmax;
     /// Random bytes in front of an initiation, response, cookie reply and
-    /// transport message.
+    /// transport message. `s4` makes every datagram longer, so subtract it from
+    /// the MTU. `s1` + 56 must not be equal to `s2`: both messages would have the
+    /// same length.
     uint16_t s1, s2, s3, s4;
     /// Message types that replace 1, 2, 3 and 4: "N" or "start-end", decimal.
+    /// They must not overlap.
     const char *h1, *h2, *h3, *h4;
     /// Templates of the datagrams to send before a handshake. Tags: <b 0xHEX>
     /// bytes, <r N> random bytes, <rd N> random digits, <rc N> random letters,
@@ -96,6 +97,7 @@ typedef struct {
 /// @param persistent_keepalive Interval in seconds, or 0 for none.
 /// @param index                A number that tells this tunnel apart from others
 ///                             on the same socket. The lower 24 bits are used.
+///                             See culvert_read.
 /// @param obfuscation          AmneziaWG parameters, or NULL for WireGuard.
 /// @return NULL if a key or an obfuscation parameter is not valid. The log
 ///         handler receives the reason.
@@ -108,13 +110,17 @@ culvert_tunnel *culvert_new(const uint8_t private_key[32],
 
 void culvert_free(culvert_tunnel *tunnel);
 
+/// A size of `dst` that is enough for every function below, if no IP packet is
+/// longer than `max_packet_len`. It is also enough to receive datagrams from the
+/// peer. It does not change during the life of a tunnel.
+///
+/// This does not cover culvert_take_prelude, which has its own function.
+size_t culvert_buffer_size(culvert_tunnel *tunnel, size_t max_packet_len);
+
 /// Encrypt an IP packet for the peer.
 ///
 /// Without a session the packet is queued (up to 256 packets) and `dst` may
-/// receive a handshake initiation instead.
-///
-/// `dst` must hold `packet_len + CULVERT_MAX_OVERHEAD` bytes, and at least
-/// CULVERT_MIN_BUFFER. It must not overlap `packet`.
+/// receive a handshake initiation instead. `dst` must not overlap `packet`.
 int culvert_write(culvert_tunnel *tunnel,
                   const uint8_t *packet, size_t packet_len,
                   uint8_t *dst, size_t dst_len, int *out_type);
@@ -127,15 +133,28 @@ int culvert_write(culvert_tunnel *tunnel,
 /// Culvert does not know the peer's allowed IPs. Check the source address of
 /// every delivered packet before you use it.
 ///
-/// @param source     The sender's address, in any form that is the same for each
-///                   datagram from that sender, for example IP and port bytes.
-///                   Used to answer with a cookie under load. May be NULL.
-/// @param dst        Must hold `datagram_len` bytes, and at least
-///                   CULVERT_MIN_BUFFER. It must not overlap `datagram`.
+/// If several tunnels share a socket, the message says which one it is for. After
+/// the random prefix, if there is one, a response has a little-endian 32-bit
+/// number at offset 8, and a cookie reply or transport message at offset 4. The
+/// upper 24 bits are the tunnel's `index`. An initiation has no such number: try
+/// each tunnel until one returns a positive value.
+///
+/// @param source     The sender's IP address, as bytes. Leave out the port: one
+///                   sender can use many, and each would have its own limit. Under
+///                   load, Culvert uses this to tell senders apart and to answer
+///                   with a cookie. NULL if you do not know it. Then 100 forged
+///                   messages per second, which take nothing but our public key,
+///                   keep every handshake from completing.
+/// @param dst        Must not overlap `datagram`.
+/// @param out_authenticated
+///                   Whether the datagram is new and really from the peer. Only
+///                   then may its sender's address replace the peer's. This does
+///                   not follow from the return value. May be NULL.
 int culvert_read(culvert_tunnel *tunnel,
                  const void *source, size_t source_len,
                  const uint8_t *datagram, size_t datagram_len,
-                 uint8_t *dst, size_t dst_len, int *out_type);
+                 uint8_t *dst, size_t dst_len, int *out_type,
+                 bool *out_authenticated);
 
 /// Encrypt the next queued packet, if there is a session for it.
 int culvert_drain(culvert_tunnel *tunnel,
@@ -146,7 +165,8 @@ int culvert_drain(culvert_tunnel *tunnel,
 int culvert_tick(culvert_tunnel *tunnel,
                  uint8_t *dst, size_t dst_len, int *out_type);
 
-/// Create a handshake initiation now, for example after a network change.
+/// Create a handshake initiation now, for example after a network change. The
+/// peer has 90 seconds to answer from here on.
 int culvert_force_handshake(culvert_tunnel *tunnel,
                             uint8_t *dst, size_t dst_len, int *out_type);
 

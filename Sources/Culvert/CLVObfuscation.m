@@ -8,10 +8,12 @@
 
 NSErrorDomain const CLVObfuscationErrorDomain = @"Culvert.Obfuscation";
 
-/// S1-S3 are in front of a handshake message. S4 is in front of every packet and
-/// takes away from the MTU, so its limit is lower.
-static const uint16_t kMaxHandshakePrefix = 64;
-static const uint16_t kMaxTransportPrefix = 32;
+static const size_t kMessageSizes[5] = {
+    [CLVMessageInitiation] = CLV_INITIATION_SIZE,
+    [CLVMessageResponse] = CLV_RESPONSE_SIZE,
+    [CLVMessageCookieReply] = CLV_COOKIE_REPLY_SIZE,
+    [CLVMessageTransport] = CLV_TRANSPORT_OVERHEAD,
+};
 
 typedef struct {
     uint32_t first;
@@ -91,11 +93,18 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
     if (_junkCount == 0) {
         return YES;
     }
-    if (_junkMinLength == 0) {
-        return Fail(error, @"jmin and jmax must be set when jc is set");
+    if (_junkMaxLength == 0) {
+        return Fail(error, @"jmax must be set when jc is set");
     }
     if (_junkMaxLength < _junkMinLength) {
         return Fail(error, @"jmax must not be smaller than jmin");
+    }
+    if (_junkMaxLength > CLV_MAX_DATAGRAM_SIZE) {
+        return Fail(error, @"jmax must not be greater than %d", CLV_MAX_DATAGRAM_SIZE);
+    }
+    // An empty datagram would not hide anything.
+    if (_junkMinLength == 0) {
+        _junkMinLength = 1;
     }
     return YES;
 }
@@ -103,9 +112,9 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
 - (BOOL)readPrefixes:(const culvert_obfuscation *)parameters error:(NSError **)error {
     const uint16_t lengths[5] = {0, parameters->s1, parameters->s2, parameters->s3, parameters->s4};
     for (int type = CLVMessageInitiation; type <= CLVMessageTransport; type++) {
-        uint16_t limit = (type == CLVMessageTransport) ? kMaxTransportPrefix : kMaxHandshakePrefix;
+        size_t limit = CLV_MAX_DATAGRAM_SIZE - kMessageSizes[type];
         if (lengths[type] > limit) {
-            return Fail(error, @"s%d must not be greater than %u", type, limit);
+            return Fail(error, @"s%d must not be greater than %zu", type, limit);
         }
         _prefixLengths[type] = lengths[type];
     }
@@ -132,10 +141,6 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
         }
         if (range->last < range->first) {
             return Fail(error, @"the range of h%d ends before it starts", type);
-        }
-        // 1-4 are the message types of WireGuard itself.
-        if (range->first <= CLVMessageTransport) {
-            return Fail(error, @"h%d must be greater than 4", type);
         }
     }
     for (int i = CLVMessageInitiation; i <= CLVMessageTransport; i++) {
@@ -172,7 +177,8 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
         return YES;
     }
     for (int type = CLVMessageInitiation; type <= CLVMessageTransport; type++) {
-        if (_prefixLengths[type] > 0 || _headers[type].first != (uint32_t)type) {
+        if (_prefixLengths[type] > 0 || _headers[type].first != (uint32_t)type ||
+            _headers[type].last != (uint32_t)type) {
             return YES;
         }
     }
@@ -185,24 +191,18 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
 
 - (uint32_t)headerForType:(CLVMessageType)type {
     HeaderRange range = _headers[type];
-    // Cannot overflow: a range starts at 5 or higher.
+    // Cannot overflow: the other headers are not in this range.
     return range.first + CLVRandomUniform(range.last - range.first + 1);
 }
 
 - (CLVMessageType)typeOfDatagram:(const uint8_t *)datagram
                           length:(size_t)length
                     prefixLength:(size_t *)prefixLength {
-    static const size_t sizes[5] = {
-        [CLVMessageInitiation] = CLV_INITIATION_SIZE,
-        [CLVMessageResponse] = CLV_RESPONSE_SIZE,
-        [CLVMessageCookieReply] = CLV_COOKIE_REPLY_SIZE,
-        [CLVMessageTransport] = CLV_TRANSPORT_OVERHEAD,
-    };
     // Several types can match the length. The header decides, and it is tried in
     // the same order as in amneziawg-go.
     for (int type = CLVMessageInitiation; type <= CLVMessageTransport; type++) {
         size_t prefix = _prefixLengths[type];
-        size_t size = prefix + sizes[type];
+        size_t size = prefix + kMessageSizes[type];
         if (type == CLVMessageTransport ? length < size : length != size) {
             continue;
         }
@@ -215,18 +215,18 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
     return CLVMessageNone;
 }
 
-- (NSArray<NSData *> *)makePreludes {
-    NSMutableArray<NSData *> *preludes = [NSMutableArray array];
-    for (CLVTemplate *template in _templates) {
-        [preludes addObject:[template makeDatagram]];
+- (NSUInteger)preludeCount {
+    return _templates.count + _junkCount;
+}
+
+- (NSData *)makePreludeAtIndex:(NSUInteger)index {
+    if (index < _templates.count) {
+        return [_templates[index] makeDatagram];
     }
-    for (NSUInteger i = 0; i < _junkCount; i++) {
-        size_t length = _junkMinLength + CLVRandomUniform((uint32_t)(_junkMaxLength - _junkMinLength) + 1);
-        NSMutableData *junk = [NSMutableData dataWithLength:length];
-        CLVRandomBytes(junk.mutableBytes, length);
-        [preludes addObject:junk];
-    }
-    return preludes;
+    size_t length = _junkMinLength + CLVRandomUniform((uint32_t)(_junkMaxLength - _junkMinLength) + 1);
+    NSMutableData *junk = [NSMutableData dataWithLength:length];
+    CLVRandomBytes(junk.mutableBytes, length);
+    return junk;
 }
 
 @end

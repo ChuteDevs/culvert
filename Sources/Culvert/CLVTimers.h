@@ -10,7 +10,8 @@ typedef NS_ENUM(NSInteger, CLVTimerEvent) {
     CLVTimerEventNone,
     CLVTimerEventSendInitiation,
     CLVTimerEventSendKeepalive,
-    /// The peer has not answered any initiation for CLV_REKEY_ATTEMPT_TIME.
+    /// Our initiations had no answer for CLV_REKEY_ATTEMPT_TIME, and nothing else
+    /// has come from the peer either.
     CLVTimerEventGiveUp,
 };
 
@@ -23,9 +24,15 @@ typedef NS_ENUM(NSInteger, CLVTimerEvent) {
 /// Seconds, or 0 for none.
 @property (nonatomic) uint16_t persistentKeepalive;
 
-/// `isRetry` if the handshake was already in progress.
-- (void)initiationSentAsRetry:(BOOL)isRetry;
-/// Any other message was sent. `hasData` unless it is a keepalive or a response.
+/// NO for CLV_REKEY_TIMEOUT after an initiation or a response. Otherwise two
+/// peers that rekey at the same moment keep replacing each other's handshake.
+@property (nonatomic, readonly) BOOL canStartHandshake;
+
+/// The time to give up counts from here.
+- (void)handshakeStarted;
+- (void)initiationSent;
+- (void)responseSent;
+/// A transport message was sent. `hasData` unless it is a keepalive.
 - (void)messageSentWithData:(BOOL)hasData;
 /// An authentic message has arrived.
 - (void)messageReceivedWithData:(BOOL)hasData;

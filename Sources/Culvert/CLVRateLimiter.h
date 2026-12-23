@@ -12,7 +12,8 @@ typedef NS_ENUM(NSInteger, CLVVerdict) {
     CLVVerdictReject,
     /// Under load. Send the cookie reply instead of doing the handshake.
     CLVVerdictReplyWithCookie,
-    /// Under load, and there is no source to make a cookie for.
+    /// Too many from this source even with a cookie, or under load without a
+    /// source to make a cookie for.
     CLVVerdictLimit,
 };
 

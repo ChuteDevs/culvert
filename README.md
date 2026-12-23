@@ -30,19 +30,27 @@ This is a complete peer. `send` puts a datagram on your UDP socket, and `deliver
 import Culvert
 import Foundation
 
+struct Endpoint {
+    var address: [UInt8]
+    var port: UInt16
+}
+
 final class Peer {
     private let tunnel: OpaquePointer
-    private let send: (Data) -> Void
+    private var endpoint: Endpoint
+    private let send: (Data, Endpoint) -> Void
     private let deliver: (Data) -> Void
-    private let buffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: 65535 + Int(CULVERT_MAX_OVERHEAD))
+    private let buffer: UnsafeMutableBufferPointer<UInt8>
 
-    init?(privateKey: [UInt8], peerPublicKey: [UInt8],
-          send: @escaping (Data) -> Void, deliver: @escaping (Data) -> Void) {
+    init?(privateKey: [UInt8], peerPublicKey: [UInt8], endpoint: Endpoint,
+          send: @escaping (Data, Endpoint) -> Void, deliver: @escaping (Data) -> Void) {
         // No preshared key, a keepalive every 25 seconds, no obfuscation.
         guard let tunnel = culvert_new(privateKey, peerPublicKey, nil, 25, 1, nil) else { return nil }
         self.tunnel = tunnel
+        self.endpoint = endpoint
         self.send = send
         self.deliver = deliver
+        buffer = .allocate(capacity: culvert_buffer_size(tunnel, 65535))
     }
 
     deinit {
@@ -58,10 +66,18 @@ final class Peer {
     }
 
     /// A datagram from the UDP socket.
-    func read(_ datagram: Data) {
+    func read(_ datagram: Data, from sender: Endpoint) {
         var type: Int32 = 0
-        let length = culvert_read(tunnel, nil, 0, [UInt8](datagram), datagram.count,
-                                  buffer.baseAddress, buffer.count, &type)
+        var authenticated = false
+        let length = culvert_read(tunnel, sender.address, sender.address.count, [UInt8](datagram), datagram.count,
+                                  buffer.baseAddress, buffer.count, &type, &authenticated)
+        if authenticated {
+            endpoint = sender // The peer may have moved.
+        }
+        if Int(type) == CULVERT_PACKET_COOKIE {
+            send(Data(buffer.prefix(Int(length))), sender) // Not to the peer.
+            return
+        }
         handle(length, type)
         // The datagram may have completed a handshake that packets were waiting for.
         while true {
@@ -83,7 +99,7 @@ final class Peer {
         guard length > 0 else { return }
         let data = Data(buffer.prefix(Int(length)))
         if Int(type) == CULVERT_PACKET_NETWORK {
-            send(data)
+            send(data, endpoint)
         } else {
             // Check here that the source address is one that the peer may use.
             deliver(data)
@@ -96,8 +112,9 @@ Keep these in mind:
 
 - **Allowed IPs are up to you.** Culvert does not know them. Check the source address of every packet that it delivers.
 - **One call at a time.** A tunnel is not thread-safe, but different tunnels are independent.
-- **Roaming.** Reply to the address that the last accepted datagram came from. After a network change on your side, `culvert_force_handshake` makes the peer learn your new address right away.
-- **Servers.** Pass the sender's address to `culvert_read`, so that Culvert can answer with cookies under load.
+- **Roaming.** Take a new address for the peer only from a datagram for which `culvert_read` reports `authenticated`. No return value says the same. After a network change on your side, `culvert_force_handshake` makes the peer learn your new address right away.
+- **Load.** Pass the sender's IP address to `culvert_read`. Without it, forged handshake messages can keep real ones from getting through.
+- **Several peers on one socket.** Give each tunnel its own `index`. `Culvert.h` describes how to find the tunnel for a datagram.
 
 [`Culvert.h`](Sources/Culvert/include/Culvert/Culvert.h) documents every function.
 
@@ -119,11 +136,10 @@ The data tags of AmneziaWG 2.0 (`<d>`, `<ds>`, `<dz>`) are not supported.
 
 ## Differences from boringtun
 
-- A keepalive interval also brings up a tunnel that has no session. An idle tunnel stays reachable.
 - After giving up on a peer that does not answer, a tunnel with a keepalive interval keeps trying.
-- A responder does not start its own handshake while the initiator has yet to confirm the new session.
+- A tunnel normally starts a handshake on its own only when its last handshake message is at least 5 seconds old, as in wireguard-go.
 - The 10-second keepalive and the 15-second handshake retry count from the packet that needs an answer.
-- Timestamps in handshakes keep increasing when the system clock is set back.
+- One sender gets at most 20 handshake messages per second, even with a valid cookie.
 - There is no device or UAPI layer.
 
 Like boringtun, Culvert does not pad packets, so an observer can see their exact length.

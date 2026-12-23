@@ -57,6 +57,12 @@ void culvert_free(culvert_tunnel *tunnel) {
     }
 }
 
+size_t culvert_buffer_size(culvert_tunnel *tunnel, size_t max_packet_len) {
+    @autoreleasepool {
+        return tunnel ? [Tunnel(tunnel) bufferSizeForPacketLength:max_packet_len] : 0;
+    }
+}
+
 /// Lets `out_type` be NULL, and sets it on every path.
 #define PREPARE_TYPE(out_type)                  \
     int ignoredType;                            \
@@ -78,19 +84,29 @@ int culvert_write(culvert_tunnel *tunnel,
 int culvert_read(culvert_tunnel *tunnel,
                  const void *source, size_t source_len,
                  const uint8_t *datagram, size_t datagram_len,
-                 uint8_t *dst, size_t dst_len, int *out_type) {
+                 uint8_t *dst, size_t dst_len, int *out_type,
+                 bool *out_authenticated) {
     PREPARE_TYPE(out_type);
+    if (out_authenticated) {
+        *out_authenticated = false;
+    }
     if (!tunnel || !datagram || !dst) {
         return CULVERT_ERR_ARGUMENT;
     }
     @autoreleasepool {
         NSData *sourceData = (source && source_len > 0) ? [NSData dataWithBytes:source length:source_len] : nil;
-        return [Tunnel(tunnel) readDatagram:datagram
-                                     length:datagram_len
-                                     source:sourceData
-                                       into:dst
-                                   capacity:dst_len
-                                       type:type];
+        BOOL isAuthentic = NO;
+        int code = [Tunnel(tunnel) readDatagram:datagram
+                                         length:datagram_len
+                                         source:sourceData
+                                           into:dst
+                                       capacity:dst_len
+                                           type:type
+                                    isAuthentic:&isAuthentic];
+        if (out_authenticated) {
+            *out_authenticated = isAuthentic;
+        }
+        return code;
     }
 }
 
@@ -120,7 +136,7 @@ int culvert_force_handshake(culvert_tunnel *tunnel, uint8_t *dst, size_t dst_len
         return CULVERT_ERR_ARGUMENT;
     }
     @autoreleasepool {
-        return [Tunnel(tunnel) startHandshakeInto:dst capacity:dst_len type:type];
+        return [Tunnel(tunnel) forceHandshakeInto:dst capacity:dst_len type:type];
     }
 }
 
@@ -129,8 +145,7 @@ int culvert_take_prelude(culvert_tunnel *tunnel, uint8_t *dst, size_t dst_len) {
         return CULVERT_ERR_ARGUMENT;
     }
     @autoreleasepool {
-        NSMutableArray<NSData *> *preludes = Tunnel(tunnel).preludes;
-        NSData *prelude = preludes.firstObject;
+        NSData *prelude = Tunnel(tunnel).nextPrelude;
         if (!prelude) {
             return CULVERT_OK;
         }
@@ -138,14 +153,14 @@ int culvert_take_prelude(culvert_tunnel *tunnel, uint8_t *dst, size_t dst_len) {
             return CULVERT_ERR_BUFFER;
         }
         memcpy(dst, prelude.bytes, prelude.length);
-        [preludes removeObjectAtIndex:0];
+        [Tunnel(tunnel) removeNextPrelude];
         return (int)prelude.length;
     }
 }
 
 size_t culvert_prelude_length(culvert_tunnel *tunnel) {
     @autoreleasepool {
-        return tunnel ? Tunnel(tunnel).preludes.firstObject.length : 0;
+        return tunnel ? Tunnel(tunnel).nextPrelude.length : 0;
     }
 }
 

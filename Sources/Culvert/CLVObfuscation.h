@@ -33,7 +33,8 @@ extern NSErrorDomain const CLVObfuscationErrorDomain;
                     prefixLength:(size_t *)prefixLength;
 
 /// The datagrams to send before an initiation: I1-I5, then the junk.
-- (NSArray<NSData *> *)makePreludes;
+@property (nonatomic, readonly) NSUInteger preludeCount;
+- (NSData *)makePreludeAtIndex:(NSUInteger)index;
 
 @end
 

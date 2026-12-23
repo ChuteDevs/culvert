@@ -28,13 +28,19 @@ void CLVNextTimestamp(uint8_t timestamp[_Nonnull 12], const uint8_t last[_Nonnul
                                 obfuscation:(nullable CLVObfuscation *)obfuscation NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
+/// The peer stays the same, so its old initiations must stay invalid.
+- (void)continueTimestampsOf:(CLVHandshake *)other;
+
+/// Whether a response to `localIndex` may still arrive.
+- (BOOL)isWaitingWithLocalIndex:(uint32_t)localIndex;
+
 - (void)writeInitiation:(uint8_t *)message localIndex:(uint32_t)localIndex;
 
 /// Check an initiation and write the response to it. nil if it is not authentic
-/// or is a replay.
+/// or is a replay. `makeLocalIndex` is called only when it is neither.
 - (nullable CLVSession *)respondToInitiation:(const uint8_t *)initiation
                                         with:(uint8_t *)response
-                                  localIndex:(uint32_t)localIndex;
+                                  localIndex:(uint32_t (^)(void))makeLocalIndex;
 
 /// nil if this does not answer one of our last two initiations. `roundTripTime`
 /// is set on success.

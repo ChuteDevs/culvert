@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #import "TestSupport.h"
+#import "CLVBytes.h"
+#import "CLVClock.h"
+#import "CLVCrypto.h"
 
 NSData *TestPacket(uint32_t tag, NSUInteger payloadLength) {
     NSCParameterAssert(payloadLength >= 4);
@@ -33,14 +36,34 @@ uint32_t TestMessageType(NSData *datagram) {
     return type;
 }
 
+NSData *TestForgedInitiation(const uint8_t *publicKey) {
+    NSMutableData *message = [NSMutableData dataWithLength:148];
+    uint8_t *m = message.mutableBytes;
+    arc4random_buf(m, 116);
+    CLVWriteUInt32(m, 1);
+    uint8_t key[32];
+    CLVHash(key, "mac1----", 8, publicKey, 32);
+    CLVMAC(m + 116, key, sizeof(key), m, 116);
+    return message;
+}
+
 @implementation TestOutput
+@end
+
+/// A datagram on its way.
+@interface TestTransit : NSObject
+@property (nonatomic) double arrivesAt;
+@property (nonatomic) TestPeer *receiver;
+@property (nonatomic) NSData *datagram;
+@end
+
+@implementation TestTransit
 @end
 
 @implementation TestPeer {
     uint8_t *_buffer;
+    size_t _bufferSize;
 }
-
-static const size_t kBufferSize = 65535 + CULVERT_MAX_OVERHEAD;
 
 + (NSArray<TestPeer *> *)pair {
     return [self pairWithKeepalive:0 presharedKey:nil obfuscation:NULL];
@@ -55,20 +78,27 @@ static const size_t kBufferSize = 65535 + CULVERT_MAX_OVERHEAD;
     culvert_derive_public_key(privateA, publicA);
     culvert_derive_public_key(privateB, publicB);
     TestPeer *a = [[TestPeer alloc] initWithTunnel:culvert_new(privateA, publicB, presharedKey.bytes,
-                                                              keepalive, 1, obfuscation)];
+                                                              keepalive, 1, obfuscation)
+                                        privateKey:privateA];
     TestPeer *b = [[TestPeer alloc] initWithTunnel:culvert_new(privateB, publicA, presharedKey.bytes,
-                                                              0, 2, obfuscation)];
+                                                              0, 2, obfuscation)
+                                        privateKey:privateB];
     return @[a, b];
 }
 
-- (instancetype)initWithTunnel:(culvert_tunnel *)tunnel {
+- (instancetype)initWithTunnel:(culvert_tunnel *)tunnel privateKey:(const uint8_t *)privateKey {
     self = [super init];
     if (self) {
         NSAssert(tunnel != NULL, @"tunnel was not created");
         _tunnel = tunnel;
         _delivered = [NSMutableArray array];
         _sent = [NSMutableArray array];
-        _buffer = malloc(kBufferSize);
+        _bufferSize = culvert_buffer_size(tunnel, 65535);
+        _buffer = malloc(_bufferSize);
+        uint8_t publicKey[32];
+        culvert_derive_public_key(privateKey, publicKey);
+        _privateKey = [NSData dataWithBytes:privateKey length:32];
+        _publicKey = [NSData dataWithBytes:publicKey length:32];
     }
     return self;
 }
@@ -90,31 +120,35 @@ static const size_t kBufferSize = 65535 + CULVERT_MAX_OVERHEAD;
 
 - (TestOutput *)write:(NSData *)packet {
     int type = 0;
-    int code = culvert_write(_tunnel, packet.bytes, packet.length, _buffer, kBufferSize, &type);
+    int code = culvert_write(_tunnel, packet.bytes, packet.length, _buffer, _bufferSize, &type);
     return [self outputWithCode:code type:type];
 }
 
 - (TestOutput *)read:(NSData *)datagram {
     int type = 0;
-    int code = culvert_read(_tunnel, NULL, 0, datagram.bytes, datagram.length, _buffer, kBufferSize, &type);
-    return [self outputWithCode:code type:type];
+    bool authenticated = true;
+    int code = culvert_read(_tunnel, NULL, 0, datagram.bytes, datagram.length,
+                            _buffer, _bufferSize, &type, &authenticated);
+    TestOutput *output = [self outputWithCode:code type:type];
+    output.isAuthenticated = authenticated;
+    return output;
 }
 
 - (TestOutput *)drain {
     int type = 0;
-    int code = culvert_drain(_tunnel, _buffer, kBufferSize, &type);
+    int code = culvert_drain(_tunnel, _buffer, _bufferSize, &type);
     return [self outputWithCode:code type:type];
 }
 
 - (TestOutput *)tick {
     int type = 0;
-    int code = culvert_tick(_tunnel, _buffer, kBufferSize, &type);
+    int code = culvert_tick(_tunnel, _buffer, _bufferSize, &type);
     return [self outputWithCode:code type:type];
 }
 
 - (TestOutput *)forceHandshake {
     int type = 0;
-    int code = culvert_force_handshake(_tunnel, _buffer, kBufferSize, &type);
+    int code = culvert_force_handshake(_tunnel, _buffer, _bufferSize, &type);
     return [self outputWithCode:code type:type];
 }
 
@@ -177,6 +211,47 @@ static const size_t kBufferSize = 65535 + CULVERT_MAX_OVERHEAD;
     }
     for (TestOutput *answer in outputs) {
         [self from:receiver send:answer];
+    }
+}
+
+- (void)runForSeconds:(NSUInteger)seconds withDelay:(double)delay {
+    NSMutableArray<TestTransit *> *network = [NSMutableArray array];
+    void (^send)(TestPeer *, TestOutput *) = ^(TestPeer *sender, TestOutput *output) {
+        if (output.type == CULVERT_PACKET_NETWORK && output.data) {
+            [sender.sent addObject:output.data];
+            TestTransit *transit = [[TestTransit alloc] init];
+            transit.arrivesAt = CLVNow() + delay;
+            transit.receiver = (sender == self.a) ? self.b : self.a;
+            transit.datagram = output.data;
+            [network addObject:transit];
+        }
+    };
+    // Steps of 10 ms. The peers do not tick at the same moment.
+    for (NSUInteger step = 0; step < seconds * 100; step++) {
+        TestClockAdvance(0.01);
+        while (network.count > 0 && network[0].arrivesAt <= CLVNow()) {
+            TestTransit *transit = network[0];
+            [network removeObjectAtIndex:0];
+            TestPeer *receiver = transit.receiver;
+            TestOutput *output = [receiver read:transit.datagram];
+            if (output.type == CULVERT_PACKET_IPV4) {
+                [receiver.delivered addObject:output.data];
+            }
+            send(receiver, output);
+            while ((output = [receiver drain]).code > 0) {
+                send(receiver, output);
+            }
+        }
+        if (step % 100 == 50) {
+            send(_a, [_a write:TestPacket((uint32_t)step, 64)]);
+            send(_b, [_b write:TestPacket((uint32_t)step, 64)]);
+        }
+        if (step % 25 == 0) {
+            send(_a, [_a tick]);
+        }
+        if (step % 25 == 10) {
+            send(_b, [_b tick]);
+        }
     }
 }
 

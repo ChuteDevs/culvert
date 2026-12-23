@@ -103,7 +103,7 @@ void CLVDeriveKeys(const uint8_t key[32], const void *data, size_t length,
         input[32] = 2;
         CLVHMAC(out2, secret, input, 33);
     }
-    if (out3) {
+    if (out2 && out3) {
         memcpy(input, out2, 32);
         input[32] = 3;
         CLVHMAC(out3, secret, input, 33);

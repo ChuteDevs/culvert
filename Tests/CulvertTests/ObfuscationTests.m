@@ -40,17 +40,19 @@ static culvert_obfuscation Parameters(void) {
 - (void)testParametersThatCannotWork {
     [self assertRejected:(culvert_obfuscation){.h1 = "100", .h2 = "100"} because:@"h1 and h2 overlap"];
     [self assertRejected:(culvert_obfuscation){.h1 = "100-300", .h4 = "200-400"} because:@"h1 and h4 overlap"];
-    [self assertRejected:(culvert_obfuscation){.h1 = "3"} because:@"h1 must be greater than 4"];
+    [self assertRejected:(culvert_obfuscation){.h1 = "3"} because:@"h1 and h3 overlap"];
+    [self assertRejected:(culvert_obfuscation){.h4 = "0-4294967295"} because:@"h1 and h4 overlap"];
     [self assertRejected:(culvert_obfuscation){.h2 = "200-100"} because:@"h2 ends before it starts"];
     [self assertRejected:(culvert_obfuscation){.h3 = "4294967296"} because:@"h3 must be a 32-bit number"];
     [self assertRejected:(culvert_obfuscation){.h4 = "0x10"} because:@"h4 must be a 32-bit number"];
     [self assertRejected:(culvert_obfuscation){.h4 = "-10"} because:@"h4 must be a 32-bit number"];
     [self assertRejected:(culvert_obfuscation){.h1 = "\xff\xfe"} because:@"h1 must be a 32-bit number"];
     [self assertRejected:(culvert_obfuscation){.s2 = 56} because:@"must not be equal"];
-    [self assertRejected:(culvert_obfuscation){.s1 = 65} because:@"s1 must not be greater than 64"];
-    [self assertRejected:(culvert_obfuscation){.s4 = 33} because:@"s4 must not be greater than 32"];
+    [self assertRejected:(culvert_obfuscation){.s1 = 65360} because:@"s1 must not be greater than 65359"];
+    [self assertRejected:(culvert_obfuscation){.s4 = 65500} because:@"s4 must not be greater than 65475"];
     [self assertRejected:(culvert_obfuscation){.jc = 3, .jmin = 100, .jmax = 50} because:@"jmax"];
-    [self assertRejected:(culvert_obfuscation){.jc = 3} because:@"jmin"];
+    [self assertRejected:(culvert_obfuscation){.jc = 3} because:@"jmax must be set"];
+    [self assertRejected:(culvert_obfuscation){.jc = 3, .jmax = 65508} because:@"jmax must not be greater"];
     [self assertRejected:(culvert_obfuscation){.i2 = "<x>"} because:@"i2: <x>"];
 }
 
@@ -61,6 +63,15 @@ static culvert_obfuscation Parameters(void) {
     XCTAssertFalse(obfuscation.isEnabled);
     XCTAssertEqual(CLVHeaderForType(obfuscation, CLVMessageInitiation), 1);
     XCTAssertEqual(CLVHeaderForType(nil, CLVMessageTransport), 4);
+}
+
+- (void)testHeadersOfWireGuardItself {
+    culvert_obfuscation parameters = {.h1 = "1", .h2 = "2", .h3 = "3", .h4 = "4"};
+    CLVObfuscation *obfuscation = [[CLVObfuscation alloc] initWithParameters:&parameters error:NULL];
+    XCTAssertNotNil(obfuscation);
+    XCTAssertFalse(obfuscation.isEnabled);
+    parameters.h4 = "4-9";
+    XCTAssertTrue([[CLVObfuscation alloc] initWithParameters:&parameters error:NULL].isEnabled);
 }
 
 - (void)testHeaderRange {
@@ -144,6 +155,49 @@ static culvert_obfuscation Parameters(void) {
 
 #pragma mark - Tunnels
 
+/// The ranges that the AmneziaWG documentation gives.
+- (void)testLongPrefixes {
+    const culvert_obfuscation sets[] = {
+        {.s1 = 116, .s2 = 61},
+        {.s1 = 150, .s2 = 149, .s3 = 150, .s4 = 150},
+        {.s1 = 1132, .s2 = 1187, .s3 = 1216, .s4 = 40},
+        {.jc = 2, .jmin = 0, .jmax = 1},
+    };
+    for (size_t i = 0; i < sizeof(sets) / sizeof(sets[0]); i++) {
+        TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
+                                                                       presharedKey:nil
+                                                                        obfuscation:&sets[i]]];
+        [link from:link.a write:TestPacket(1, 1300)];
+        [link from:link.b write:TestPacket(2, 65507)];
+        XCTAssertEqualObjects(link.b.delivered, @[TestPacket(1, 1300)], @"%zu", i);
+        XCTAssertEqualObjects(link.a.delivered, @[TestPacket(2, 65507)], @"%zu", i);
+        for (NSData *datagram in link.a.sent) {
+            XCTAssertGreaterThan(datagram.length, 0);
+        }
+    }
+}
+
+- (void)testBufferSize {
+    culvert_obfuscation parameters = {.s1 = 10, .s2 = 1000, .s3 = 20, .s4 = 30};
+    TestPeer *plain = [TestPeer pair][0];
+    TestPeer *obfuscated = [TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&parameters][0];
+    XCTAssertEqual(culvert_buffer_size(plain.tunnel, 0), 148);
+    XCTAssertEqual(culvert_buffer_size(plain.tunnel, 1420), 1452);
+    XCTAssertEqual(culvert_buffer_size(obfuscated.tunnel, 0), 1092);
+    XCTAssertEqual(culvert_buffer_size(obfuscated.tunnel, 1420), 1482);
+}
+
+- (void)testManyLargePreludes {
+    culvert_obfuscation parameters = {.jc = UINT16_MAX, .jmin = 65507, .jmax = 65507};
+    TestPeer *peer = [TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&parameters][0];
+    [peer forceHandshake];
+    NSMutableData *buffer = [NSMutableData dataWithLength:65507];
+    for (int i = 0; i < 3; i++) {
+        XCTAssertEqual(culvert_take_prelude(peer.tunnel, buffer.mutableBytes, buffer.length), 65507);
+    }
+    XCTAssertEqual(culvert_prelude_length(peer.tunnel), 65507);
+}
+
 - (void)testObfuscatedTunnel {
     culvert_obfuscation parameters = Parameters();
     TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
@@ -209,17 +263,18 @@ static culvert_obfuscation Parameters(void) {
 - (void)testObfuscatedCookieReply {
     culvert_obfuscation parameters = Parameters();
     NSArray<TestPeer *> *peers = [TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&parameters];
-    uint8_t buffer[CULVERT_MIN_BUFFER];
+    uint8_t buffer[256];
     int type = 0;
     NSData *reply = nil;
     for (int i = 0; i < 11; i++) {
         NSData *initiation = [peers[0] forceHandshake].data;
         int length = culvert_read(peers[1].tunnel, "source", 6, initiation.bytes, initiation.length,
-                                  buffer, sizeof(buffer), &type);
+                                  buffer, sizeof(buffer), &type, NULL);
         XCTAssertGreaterThan(length, 0);
         reply = [NSData dataWithBytes:buffer length:(NSUInteger)length];
     }
     XCTAssertEqual(reply.length, 20 + 64);
+    XCTAssertEqual(type, CULVERT_PACKET_COOKIE);
     XCTAssertEqual([peers[0] read:reply].code, CULVERT_OK);
 }
 

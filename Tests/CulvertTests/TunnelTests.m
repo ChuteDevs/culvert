@@ -88,8 +88,8 @@ static NSUInteger CountOfType(NSArray<NSData *> *datagrams, uint32_t type) {
     uint8_t initiation[256], response[256], out[256];
     int type = 0;
     XCTAssertEqual(culvert_force_handshake(a, initiation, sizeof(initiation), &type), 148);
-    XCTAssertEqual(culvert_read(b, NULL, 0, initiation, 148, response, sizeof(response), &type), 92);
-    XCTAssertLessThan(culvert_read(a, NULL, 0, response, 92, out, sizeof(out), &type), 0);
+    XCTAssertEqual(culvert_read(b, NULL, 0, initiation, 148, response, sizeof(response), &type, NULL), 92);
+    XCTAssertLessThan(culvert_read(a, NULL, 0, response, 92, out, sizeof(out), &type, NULL), 0);
     culvert_free(a);
     culvert_free(b);
 }
@@ -159,6 +159,72 @@ static NSUInteger CountOfType(NSArray<NSData *> *datagrams, uint32_t type) {
     [link from:link.b write:TestPacket(2, 64)];
     XCTAssertEqualObjects(Tags(link.b.delivered), @[@1]);
     XCTAssertEqualObjects(Tags(link.a.delivered), @[@2]);
+}
+
+/// Both sessions get old at the same moment, so both peers rekey at once, again
+/// and again. That must not make them replace each other's handshake forever.
+- (void)testPeersThatRekeyAtTheSameTime {
+    for (NSNumber *delay in @[@0.02, @0.13, @0.3, @0.5, @1.0]) {
+        TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+        TestOutput *initiationA = [link.a forceHandshake];
+        TestOutput *initiationB = [link.b forceHandshake];
+        TestOutput *responseA = [link.a read:initiationB.data];
+        [link from:link.b send:[link.b read:initiationA.data]];
+        [link from:link.a send:responseA];
+
+        [link runForSeconds:500 withDelay:delay.doubleValue];
+        NSUInteger initiations = CountOfType(link.a.sent, 1) + CountOfType(link.b.sent, 1);
+        XCTAssertLessThanOrEqual(initiations, 10, @"delay %@", delay);
+        XCTAssertGreaterThanOrEqual(link.a.delivered.count, 498, @"delay %@", delay);
+        XCTAssertGreaterThanOrEqual(link.b.delivered.count, 498, @"delay %@", delay);
+    }
+}
+
+- (void)testForcedHandshakeDoesNotSpoilTheOneBefore {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    TestOutput *initiationA = [peers[0] forceHandshake];
+    XCTAssertEqual([peers[0] read:[peers[1] forceHandshake].data].code, 92);
+    TestOutput *response = [peers[1] read:initiationA.data];
+    [peers[0] forceHandshake];
+    XCTAssertEqual([peers[0] read:response.data].code, 32);
+}
+
+/// The peer keeps only its newest session, so a response to the older initiation
+/// must not end the handshake that is still going on.
+- (void)testBothOfTwoInitiationsAreAnswered {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    TestOutput *first = [peers[1] read:[peers[0] forceHandshake].data];
+    TestOutput *second = [peers[1] read:[peers[0] forceHandshake].data];
+    XCTAssertEqual([peers[0] read:first.data].code, 32);
+    XCTAssertEqual([peers[0] read:second.data].code, 32);
+}
+
+/// Forged messages must not use up the indexes that tell sessions apart.
+- (void)testForgedInitiationsDoNotDisturbSessions {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    for (int i = 0; i < 255; i++) {
+        TestClockAdvance(0.02);
+        XCTAssertEqual([link.b read:TestForgedInitiation(link.b.publicKey.bytes)].code, CULVERT_ERR_HANDSHAKE);
+    }
+    [link connect];
+    for (uint32_t i = 0; i < 20; i++) {
+        [link from:link.a write:TestPacket(i, 64)];
+    }
+    XCTAssertEqual(link.b.delivered.count, 20);
+}
+
+- (void)testSessionsKeepTheirIndexWhenTheCounterWraps {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    // Every one of these takes an index and is never answered.
+    for (int i = 0; i < 255; i++) {
+        [link.a forceHandshake];
+    }
+    TestClockAdvance(1.0);
+    [link connect];
+    [link from:link.b write:TestPacket(1, 64)];
+    XCTAssertEqualObjects(Tags(link.a.delivered), @[@1]);
 }
 
 - (void)testResponderKeepsOldSessionUntilNewOneIsConfirmed {
@@ -471,6 +537,47 @@ static NSUInteger CountOfType(NSArray<NSData *> *datagrams, uint32_t type) {
     XCTAssertEqual([link.b write:TestPacket(1, 64)].code, CULVERT_OK);
     [link from:link.b send:response];
     XCTAssertEqualObjects(Tags(link.a.delivered), @[@1]);
+}
+
+- (void)testForcedHandshakeHasItsOwn90Seconds {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    [peers[0] forceHandshake];
+    TestClockAdvance(89.0);
+    TestOutput *initiation = [peers[0] forceHandshake];
+    TestClockAdvance(2.0);
+    XCTAssertEqual([peers[0] tick].code, CULVERT_OK);
+    TestOutput *response = [peers[1] read:initiation.data];
+    XCTAssertEqual([peers[0] read:response.data].code, 32);
+}
+
+/// Handshakes get lost, but the session still works: that is no reason to end it.
+- (void)testDoesNotGiveUpWhileThePeerIsHeard {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    [link.a forceHandshake];
+    for (uint32_t second = 0; second < 150; second++) {
+        TestClockAdvance(1.0);
+        XCTAssertNotEqual([link.a tick].code, CULVERT_ERR_EXPIRED);
+        [link from:link.b write:TestPacket(second, 64)];
+    }
+    XCTAssertEqual(link.a.delivered.count, 150);
+}
+
+- (void)testKeepaliveIntervalDoesNotInterruptTheHandshakeOfThePeer {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    culvert_set_persistent_keepalive(peers[1].tunnel, 1);
+    XCTAssertEqual([peers[1] read:[peers[0] forceHandshake].data].code, 92);
+    TestClockAdvance(2.0);
+    XCTAssertEqual([peers[1] tick].code, CULVERT_OK);
+    TestClockAdvance(3.0);
+    XCTAssertEqual([peers[1] tick].code, 148);
+}
+
+- (void)testShortKeepaliveIntervalDoesNotPreventRekeying {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:1 presharedKey:nil obfuscation:NULL]];
+    [link connect];
+    [link runForSeconds:130];
+    XCTAssertEqual(CountOfType(link.a.sent, 1), 2);
 }
 
 @end

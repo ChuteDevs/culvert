@@ -27,13 +27,13 @@
     /// The last sessions, all of which can still receive.
     CLVSession *_sessions[CLV_SESSION_COUNT];
     NSUInteger _nextSlot;
-    /// The session that we send with.
+    /// The session that we send with. One that the peer started becomes current
+    /// when the peer has used it: until then our response may have been lost.
     CLVSession *_current;
-    /// A session that the peer started. We must not send with it before the peer
-    /// does, because our response may have been lost.
-    CLVSession *_unconfirmed;
 
     NSMutableArray<NSData *> *_queue;
+    NSUInteger _preludeIndex;
+    NSData *_prelude;
     double _lastHandshakeAt;
 }
 
@@ -49,7 +49,7 @@
         _index = index;
         memcpy(_peerPublicKey, peerPublicKey, sizeof(_peerPublicKey));
         _obfuscation = obfuscation.isEnabled ? obfuscation : nil;
-        _preludes = [NSMutableArray array];
+        _preludeIndex = _obfuscation.preludeCount;
         _queue = [NSMutableArray array];
         _timers = [[CLVTimers alloc] init];
         _timers.persistentKeepalive = persistentKeepalive;
@@ -74,6 +74,7 @@
     culvert_derive_public_key(privateKey, publicKey);
     if (_handshake) {
         [self forgetEverything];
+        [handshake continueTimestampsOf:_handshake];
     }
     _handshake = handshake;
     _rateLimiter = [[CLVRateLimiter alloc] initWithPublicKey:publicKey];
@@ -85,9 +86,9 @@
         _sessions[i] = nil;
     }
     _current = nil;
-    _unconfirmed = nil;
     [_queue removeAllObjects];
-    [_preludes removeAllObjects];
+    _preludeIndex = _obfuscation.preludeCount;
+    _prelude = nil;
     [_handshake cancel];
     [_timers reset];
 }
@@ -122,6 +123,21 @@
     return totalWeight == 0 ? 0 : sum / totalWeight;
 }
 
+#pragma mark - Buffers
+
+- (size_t)bufferSizeForPacketLength:(size_t)length {
+    return MAX(self.minimumCapacity, [self datagramLengthForPacketLength:length]);
+}
+
+/// Enough for every message without an IP packet.
+- (size_t)minimumCapacity {
+    size_t initiation = [_obfuscation prefixLengthForType:CLVMessageInitiation] + CLV_INITIATION_SIZE;
+    size_t response = [_obfuscation prefixLengthForType:CLVMessageResponse] + CLV_RESPONSE_SIZE;
+    size_t cookieReply = [_obfuscation prefixLengthForType:CLVMessageCookieReply] + CLV_COOKIE_REPLY_SIZE;
+    size_t keepalive = [self datagramLengthForPacketLength:0];
+    return MAX(MAX(initiation, response), MAX(cookieReply, keepalive));
+}
+
 #pragma mark - Sending
 
 - (int)writePacket:(const uint8_t *)packet
@@ -132,7 +148,7 @@
     if (length > CLV_MAX_PACKET_SIZE) {
         return CULVERT_ERR_ARGUMENT;
     }
-    if (capacity < CULVERT_MIN_BUFFER || capacity < [self datagramLengthForPacketLength:length]) {
+    if (capacity < [self bufferSizeForPacketLength:length]) {
         return CULVERT_ERR_BUFFER;
     }
     if (_current.isUsable) {
@@ -146,10 +162,10 @@
             CLVLog(CULVERT_LOG_DEBUG, @"[%u] queue is full, packet dropped", _index);
         }
     }
-    if (_handshake.isInProgress || self.isWaitingForConfirmation) {
+    if (!self.canStartHandshake) {
         return CULVERT_OK;
     }
-    return [self startHandshakeInto:buffer capacity:capacity type:type];
+    return [self startHandshakeInto:buffer type:type];
 }
 
 - (int)drainInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type {
@@ -190,35 +206,60 @@
 
 #pragma mark - Handshake
 
-- (int)startHandshakeInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type {
-    if (capacity < CULVERT_MIN_BUFFER) {
+- (int)forceHandshakeInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type {
+    if (capacity < self.minimumCapacity) {
         return CULVERT_ERR_BUFFER;
     }
-    BOOL isRetry = _handshake.isInProgress;
+    [_timers handshakeStarted];
+    return [self startHandshakeInto:buffer type:type];
+}
+
+/// Whether we may start one that nobody asked for explicitly.
+- (BOOL)canStartHandshake {
+    return !_handshake.isInProgress && _timers.canStartHandshake;
+}
+
+/// Start a handshake, or send another initiation for the one in progress. The
+/// buffer must have the minimum capacity.
+- (int)startHandshakeInto:(uint8_t *)buffer type:(int *)type {
+    if (!_handshake.isInProgress) {
+        [_timers handshakeStarted];
+    }
     uint8_t *message = [self writePrefixForType:CLVMessageInitiation into:buffer];
     [_handshake writeInitiation:message localIndex:[self nextLocalIndex]];
-    [_timers initiationSentAsRetry:isRetry];
+    [_timers initiationSent];
     _handshakeAttempts++;
 
     // Replaces what is left from an earlier initiation.
-    [_preludes removeAllObjects];
-    if (_obfuscation) {
-        [_preludes addObjectsFromArray:[_obfuscation makePreludes]];
-    }
+    _preludeIndex = 0;
+    _prelude = nil;
 
-    CLVLog(CULVERT_LOG_DEBUG, @"[%u] handshake initiation %@", _index, isRetry ? @"sent again" : @"sent");
+    CLVLog(CULVERT_LOG_DEBUG, @"[%u] handshake initiation sent", _index);
     *type = CULVERT_PACKET_NETWORK;
     return (int)(message - buffer) + CLV_INITIATION_SIZE;
 }
 
 /// Different for each handshake, so that a late message finds its own session.
 - (uint32_t)nextLocalIndex {
-    _handshakeCounter++;
-    return (_index << 8) | _handshakeCounter;
+    uint32_t localIndex;
+    do {
+        _handshakeCounter++;
+        localIndex = (_index << 8) | _handshakeCounter;
+    } while ([self sessionWithLocalIndex:localIndex] || [_handshake isWaitingWithLocalIndex:localIndex]);
+    return localIndex;
 }
 
-- (BOOL)isWaitingForConfirmation {
-    return _unconfirmed && _unconfirmed.age < CLV_REKEY_TIMEOUT;
+- (NSData *)nextPrelude {
+    // Made one at a time, because the parameters can ask for a lot of them.
+    if (!_prelude && _preludeIndex < _obfuscation.preludeCount) {
+        _prelude = [_obfuscation makePreludeAtIndex:_preludeIndex];
+    }
+    return _prelude;
+}
+
+- (void)removeNextPrelude {
+    _preludeIndex++;
+    _prelude = nil;
 }
 
 - (void)addSession:(CLVSession *)session {
@@ -248,8 +289,9 @@
              source:(NSData *)source
                into:(uint8_t *)buffer
            capacity:(size_t)capacity
-               type:(int *)type {
-    if (capacity < CULVERT_MIN_BUFFER) {
+               type:(int *)type
+        isAuthentic:(BOOL *)isAuthentic {
+    if (capacity < self.minimumCapacity) {
         return CULVERT_ERR_BUFFER;
     }
     size_t prefixLength = 0;
@@ -272,16 +314,18 @@
                     CLVWriteUInt32(reply, CLVHeaderForType(_obfuscation, CLVMessageCookieReply));
                     uint8_t *start = [self writePrefixForType:CLVMessageCookieReply into:buffer];
                     memcpy(start, reply, sizeof(reply));
-                    *type = CULVERT_PACKET_NETWORK;
+                    *type = CULVERT_PACKET_COOKIE;
                     return (int)(start - buffer) + CLV_COOKIE_REPLY_SIZE;
                 }
             }
             return messageType == CLVMessageInitiation
-                ? [self handleInitiation:message into:buffer type:type]
-                : [self handleResponse:message into:buffer capacity:capacity type:type];
+                ? [self handleInitiation:message into:buffer type:type isAuthentic:isAuthentic]
+                : [self handleResponse:message into:buffer capacity:capacity type:type isAuthentic:isAuthentic];
         }
 
         case CLVMessageCookieReply:
+            // Anyone who sees our initiation and knows the peer's public key can
+            // make one, so this is never authentic.
             if (![_handshake readCookieReply:message]) {
                 return CULVERT_ERR_PACKET;
             }
@@ -289,7 +333,12 @@
             return CULVERT_OK;
 
         case CLVMessageTransport:
-            return [self handleTransport:message length:length into:buffer capacity:capacity type:type];
+            return [self handleTransport:message
+                                  length:length
+                                    into:buffer
+                                capacity:capacity
+                                    type:type
+                             isAuthentic:isAuthentic];
 
         case CLVMessageNone:
             return CULVERT_ERR_PACKET;
@@ -297,7 +346,7 @@
 }
 
 - (CLVMessageType)typeOfDatagram:(const uint8_t *)datagram length:(size_t)length prefixLength:(size_t *)prefixLength {
-    if (length > CLV_MAX_PACKET_SIZE + CULVERT_MAX_OVERHEAD) {
+    if (length > [self datagramLengthForPacketLength:CLV_MAX_PACKET_SIZE]) {
         return CLVMessageNone;
     }
     if (_obfuscation) {
@@ -314,17 +363,22 @@
     return isValid ? (CLVMessageType)type : CLVMessageNone;
 }
 
-- (int)handleInitiation:(const uint8_t *)message into:(uint8_t *)buffer type:(int *)type {
+- (int)handleInitiation:(const uint8_t *)message
+                   into:(uint8_t *)buffer
+                   type:(int *)type
+            isAuthentic:(BOOL *)isAuthentic {
     uint8_t *response = [self writePrefixForType:CLVMessageResponse into:buffer];
-    CLVSession *session = [_handshake respondToInitiation:message with:response localIndex:[self nextLocalIndex]];
+    CLVSession *session = [_handshake respondToInitiation:message with:response localIndex:^{
+        return [self nextLocalIndex];
+    }];
     if (!session) {
         CLVLog(CULVERT_LOG_DEBUG, @"[%u] handshake initiation rejected", _index);
         return CULVERT_ERR_HANDSHAKE;
     }
+    *isAuthentic = YES;
     [self addSession:session];
-    _unconfirmed = session;
     [_timers messageReceivedWithData:NO];
-    [_timers messageSentWithData:NO];
+    [_timers responseSent];
     *type = CULVERT_PACKET_NETWORK;
     return (int)(response - buffer) + CLV_RESPONSE_SIZE;
 }
@@ -332,13 +386,15 @@
 - (int)handleResponse:(const uint8_t *)message
                  into:(uint8_t *)buffer
              capacity:(size_t)capacity
-                 type:(int *)type {
+                 type:(int *)type
+          isAuthentic:(BOOL *)isAuthentic {
     double roundTripTime = 0;
     CLVSession *session = [_handshake readResponse:message roundTripTime:&roundTripTime];
     if (!session) {
         CLVLog(CULVERT_LOG_DEBUG, @"[%u] handshake response rejected", _index);
         return CULVERT_ERR_HANDSHAKE;
     }
+    *isAuthentic = YES;
     [self addSession:session];
     _current = session;
     _lastRoundTripTime = roundTripTime;
@@ -358,7 +414,8 @@
                 length:(size_t)length
                   into:(uint8_t *)buffer
               capacity:(size_t)capacity
-                  type:(int *)type {
+                  type:(int *)type
+           isAuthentic:(BOOL *)isAuthentic {
     CLVSession *session = [self sessionWithLocalIndex:CLVReadUInt32(message + 4)];
     if (!session) {
         return CULVERT_ERR_PACKET;
@@ -371,9 +428,7 @@
         return CULVERT_ERR_PACKET;
     }
 
-    if (session == _unconfirmed) {
-        _unconfirmed = nil;
-    }
+    *isAuthentic = YES;
     if (!_current || session.createdAt > _current.createdAt) {
         _current = session;
     }
@@ -406,10 +461,17 @@
 #pragma mark - Timers
 
 - (int)tickInto:(uint8_t *)buffer capacity:(size_t)capacity type:(int *)type {
-    if (capacity < CULVERT_MIN_BUFFER) {
+    if (capacity < self.minimumCapacity) {
         return CULVERT_ERR_BUFFER;
     }
     [self discardOldKeys];
+
+    // Packets can still be waiting here when the peer has never used a session
+    // that it had started.
+    BOOL isStuck = !_current && _queue.count > 0;
+    if (self.canStartHandshake && (isStuck || _current.shouldRekey)) {
+        return [self startHandshakeInto:buffer type:type];
+    }
 
     switch ([_timers nextEventWithSession:_current != nil handshakeInProgress:_handshake.isInProgress]) {
         case CLVTimerEventGiveUp:
@@ -418,24 +480,14 @@
             return CULVERT_ERR_EXPIRED;
 
         case CLVTimerEventSendInitiation:
-            return [self startHandshakeInto:buffer capacity:capacity type:type];
+            return [self startHandshakeInto:buffer type:type];
 
         case CLVTimerEventSendKeepalive:
             return [self encrypt:NULL length:0 into:buffer type:type];
 
         case CLVTimerEventNone:
-            break;
+            return CULVERT_OK;
     }
-
-    if (_handshake.isInProgress) {
-        return CULVERT_OK;
-    }
-    // Packets can still be waiting here when the peer never confirmed a session.
-    BOOL isStuck = !_current && _queue.count > 0 && !self.isWaitingForConfirmation;
-    if (isStuck || _current.shouldRekey) {
-        return [self startHandshakeInto:buffer capacity:capacity type:type];
-    }
-    return CULVERT_OK;
 }
 
 - (void)discardOldKeys {
@@ -446,9 +498,6 @@
     }
     if (_current && !_current.isUsable) {
         _current = nil;
-    }
-    if (_unconfirmed.age >= CLV_REJECT_AFTER_TIME) {
-        _unconfirmed = nil;
     }
     [_handshake discardOldInitiation];
 }

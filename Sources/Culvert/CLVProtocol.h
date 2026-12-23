@@ -27,6 +27,8 @@ typedef enum {
 
 /// Longest IP packet.
 #define CLV_MAX_PACKET_SIZE 65535
+/// Longest payload of a UDP datagram.
+#define CLV_MAX_DATAGRAM_SIZE 65507
 
 /// Sessions that can receive at the same time.
 #define CLV_SESSION_COUNT 8

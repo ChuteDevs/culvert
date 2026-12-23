@@ -15,8 +15,10 @@ mkdir -p "$work"
 if [ ! -d "$work/boringtun/.git" ]; then
     git init --quiet "$work/boringtun"
 fi
-git -C "$work/boringtun" fetch --quiet --depth 1 https://github.com/cloudflare/boringtun.git "$commit"
-git -C "$work/boringtun" checkout --quiet FETCH_HEAD
+if ! git -C "$work/boringtun" cat-file -e "$commit" 2> /dev/null; then
+    git -C "$work/boringtun" fetch --quiet --depth 1 https://github.com/cloudflare/boringtun.git "$commit"
+fi
+git -C "$work/boringtun" checkout --quiet "$commit"
 cargo build --quiet --release --lib --package boringtun --features ffi-bindings \
     --manifest-path "$work/boringtun/Cargo.toml" 2> "$work/cargo.log" || { cat "$work/cargo.log"; exit 1; }
 

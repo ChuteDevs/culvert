@@ -7,6 +7,8 @@
  * SPDX-License-Identifier: CC0-1.0
  */
 
+#define __STDC_WANT_LIB_EXT1__ 1 /* memset_s, which the compiler must not remove */
+
 #include "CLVBlake2s.h"
 #include <string.h>
 
@@ -151,7 +153,7 @@ int clv_blake2s_init_key(clv_blake2s_state *S, size_t outlen, const void *key, s
     memset(block, 0, CLV_BLAKE2S_BLOCKBYTES);
     memcpy(block, key, keylen);
     clv_blake2s_update(S, block, CLV_BLAKE2S_BLOCKBYTES);
-    memset(block, 0, CLV_BLAKE2S_BLOCKBYTES); /* Burn the key from stack */
+    memset_s(block, sizeof(block), 0, sizeof(block)); /* Burn the key from stack */
 
     return 0;
 }
@@ -203,7 +205,8 @@ int clv_blake2s_final(clv_blake2s_state *S, void *out, size_t outlen) {
         store32(buffer + sizeof(uint32_t) * i, S->h[i]);
 
     memcpy(out, buffer, S->outlen);
-    memset(buffer, 0, sizeof(buffer));
+    memset_s(buffer, sizeof(buffer), 0, sizeof(buffer));
+    memset_s(S, sizeof(*S), 0, sizeof(*S));
 
     return 0;
 }
