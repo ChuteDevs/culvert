@@ -137,7 +137,9 @@ int culvert_write(culvert_tunnel *tunnel,
 /// the random prefix, if there is one, a response has a little-endian 32-bit
 /// number at offset 8, and a cookie reply or transport message at offset 4. The
 /// upper 24 bits are the tunnel's `index`. An initiation has no such number: try
-/// each tunnel until one returns a positive value.
+/// each tunnel until one does not return an error. That also works for all other
+/// datagrams, and it is the only way if ranges in `h1` to `h4` make the message
+/// types hard to tell apart.
 ///
 /// @param source     The sender's IP address, as bytes. Leave out the port: one
 ///                   sender can use many, and each would have its own limit. Under

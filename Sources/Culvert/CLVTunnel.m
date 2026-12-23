@@ -294,11 +294,40 @@
     if (capacity < self.minimumCapacity) {
         return CULVERT_ERR_BUFFER;
     }
-    size_t prefixLength = 0;
-    CLVMessageType messageType = [self typeOfDatagram:datagram length:length prefixLength:&prefixLength];
-    const uint8_t *message = datagram + prefixLength;
-    length -= prefixLength;
+    if (length > [self datagramLengthForPacketLength:CLV_MAX_PACKET_SIZE]) {
+        return CULVERT_ERR_PACKET;
+    }
+    int result = CULVERT_ERR_PACKET;
+    for (CLVMessageType messageType = CLVMessageInitiation; messageType <= CLVMessageTransport; messageType++) {
+        if (!CLVDatagramMatchesType(_obfuscation, datagram, length, messageType)) {
+            continue;
+        }
+        size_t prefixLength = [_obfuscation prefixLengthForType:messageType];
+        result = [self readMessage:datagram + prefixLength
+                            length:length - prefixLength
+                       messageType:messageType
+                            source:source
+                              into:buffer
+                          capacity:capacity
+                              type:type
+                       isAuthentic:isAuthentic];
+        // Otherwise it may still be another type. Data can look like a handshake
+        // message if H1 to H3 are ranges.
+        if (*isAuthentic || result != CULVERT_ERR_PACKET) {
+            break;
+        }
+    }
+    return result;
+}
 
+- (int)readMessage:(const uint8_t *)message
+            length:(size_t)length
+       messageType:(CLVMessageType)messageType
+            source:(NSData *)source
+              into:(uint8_t *)buffer
+          capacity:(size_t)capacity
+              type:(int *)type
+       isAuthentic:(BOOL *)isAuthentic {
     switch (messageType) {
         case CLVMessageInitiation:
         case CLVMessageResponse: {
@@ -339,28 +368,7 @@
                                 capacity:capacity
                                     type:type
                              isAuthentic:isAuthentic];
-
-        case CLVMessageNone:
-            return CULVERT_ERR_PACKET;
     }
-}
-
-- (CLVMessageType)typeOfDatagram:(const uint8_t *)datagram length:(size_t)length prefixLength:(size_t *)prefixLength {
-    if (length > [self datagramLengthForPacketLength:CLV_MAX_PACKET_SIZE]) {
-        return CLVMessageNone;
-    }
-    if (_obfuscation) {
-        return [_obfuscation typeOfDatagram:datagram length:length prefixLength:prefixLength];
-    }
-    if (length < 4) {
-        return CLVMessageNone;
-    }
-    uint32_t type = CLVReadUInt32(datagram);
-    BOOL isValid = (type == CLVMessageInitiation && length == CLV_INITIATION_SIZE) ||
-                   (type == CLVMessageResponse && length == CLV_RESPONSE_SIZE) ||
-                   (type == CLVMessageCookieReply && length == CLV_COOKIE_REPLY_SIZE) ||
-                   (type == CLVMessageTransport && length >= CLV_TRANSPORT_OVERHEAD);
-    return isValid ? (CLVMessageType)type : CLVMessageNone;
 }
 
 - (int)handleInitiation:(const uint8_t *)message

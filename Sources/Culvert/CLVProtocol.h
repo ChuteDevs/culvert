@@ -12,7 +12,6 @@
 #define CLV_TIMESTAMP_SIZE 12
 
 typedef enum {
-    CLVMessageNone = 0,
     CLVMessageInitiation = 1,
     CLVMessageResponse = 2,
     CLVMessageCookieReply = 3,

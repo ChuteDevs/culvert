@@ -26,12 +26,6 @@ extern NSErrorDomain const CLVObfuscationErrorDomain;
 /// Length of the random prefix (S1-S4).
 - (size_t)prefixLengthForType:(CLVMessageType)type;
 
-/// Find the type of a datagram from its length and its header. `prefixLength`
-/// is set unless the result is CLVMessageNone.
-- (CLVMessageType)typeOfDatagram:(const uint8_t *)datagram
-                          length:(size_t)length
-                    prefixLength:(size_t *)prefixLength;
-
 /// The datagrams to send before an initiation: I1-I5, then the junk.
 @property (nonatomic, readonly) NSUInteger preludeCount;
 - (NSData *)makePreludeAtIndex:(NSUInteger)index;
@@ -40,5 +34,10 @@ extern NSErrorDomain const CLVObfuscationErrorDomain;
 
 /// The value for the type field of a message (H1-H4).
 uint32_t CLVHeaderForType(CLVObfuscation *_Nullable obfuscation, CLVMessageType type);
+
+/// Whether a datagram has the length and the header of this type. It can match
+/// several types by chance: they have their headers at different places.
+BOOL CLVDatagramMatchesType(CLVObfuscation *_Nullable obfuscation, const uint8_t *datagram, size_t length,
+                            CLVMessageType type);
 
 NS_ASSUME_NONNULL_END

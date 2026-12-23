@@ -195,24 +195,8 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
     return range.first + CLVRandomUniform(range.last - range.first + 1);
 }
 
-- (CLVMessageType)typeOfDatagram:(const uint8_t *)datagram
-                          length:(size_t)length
-                    prefixLength:(size_t *)prefixLength {
-    // Several types can match the length. The header decides, and it is tried in
-    // the same order as in amneziawg-go.
-    for (int type = CLVMessageInitiation; type <= CLVMessageTransport; type++) {
-        size_t prefix = _prefixLengths[type];
-        size_t size = prefix + kMessageSizes[type];
-        if (type == CLVMessageTransport ? length < size : length != size) {
-            continue;
-        }
-        uint32_t header = CLVReadUInt32(datagram + prefix);
-        if (header >= _headers[type].first && header <= _headers[type].last) {
-            *prefixLength = prefix;
-            return (CLVMessageType)type;
-        }
-    }
-    return CLVMessageNone;
+- (BOOL)hasHeader:(uint32_t)header forType:(CLVMessageType)type {
+    return header >= _headers[type].first && header <= _headers[type].last;
 }
 
 - (NSUInteger)preludeCount {
@@ -233,4 +217,14 @@ static BOOL ParseNumber(NSString *text, uint32_t *value) {
 
 uint32_t CLVHeaderForType(CLVObfuscation *obfuscation, CLVMessageType type) {
     return obfuscation ? [obfuscation headerForType:type] : (uint32_t)type;
+}
+
+BOOL CLVDatagramMatchesType(CLVObfuscation *obfuscation, const uint8_t *datagram, size_t length, CLVMessageType type) {
+    size_t prefixLength = [obfuscation prefixLengthForType:type];
+    size_t size = prefixLength + kMessageSizes[type];
+    if (type == CLVMessageTransport ? length < size : length != size) {
+        return NO;
+    }
+    uint32_t header = CLVReadUInt32(datagram + prefixLength);
+    return obfuscation ? [obfuscation hasHeader:header forType:type] : header == (uint32_t)type;
 }

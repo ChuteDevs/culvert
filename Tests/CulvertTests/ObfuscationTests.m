@@ -90,20 +90,20 @@ static culvert_obfuscation Parameters(void) {
 - (void)testMessageTypes {
     culvert_obfuscation parameters = Parameters();
     CLVObfuscation *obfuscation = [[CLVObfuscation alloc] initWithParameters:&parameters error:NULL];
-    const uint32_t header = 1234567;
     uint8_t datagram[15 + 148] = {0};
-    size_t prefixLength = 0;
-    memcpy(datagram + 15, &header, 4);
-    XCTAssertEqual([obfuscation typeOfDatagram:datagram length:sizeof(datagram) prefixLength:&prefixLength],
-                   CLVMessageInitiation);
-    XCTAssertEqual(prefixLength, 15);
-    XCTAssertEqual([obfuscation typeOfDatagram:datagram length:sizeof(datagram) - 1 prefixLength:&prefixLength],
-                   CLVMessageNone);
+    memcpy(datagram + 15, &(uint32_t){1234567}, 4);
+    XCTAssertTrue(CLVDatagramMatchesType(obfuscation, datagram, sizeof(datagram), CLVMessageInitiation));
+    XCTAssertFalse(CLVDatagramMatchesType(obfuscation, datagram, sizeof(datagram) - 1, CLVMessageInitiation));
+    for (CLVMessageType type = CLVMessageResponse; type <= CLVMessageTransport; type++) {
+        XCTAssertFalse(CLVDatagramMatchesType(obfuscation, datagram, sizeof(datagram), type));
+    }
+    memcpy(datagram + 15, &(uint32_t){1}, 4);
+    XCTAssertFalse(CLVDatagramMatchesType(obfuscation, datagram, sizeof(datagram), CLVMessageInitiation));
 
-    const uint32_t plain = 1;
-    memcpy(datagram + 15, &plain, 4);
-    XCTAssertEqual([obfuscation typeOfDatagram:datagram length:sizeof(datagram) prefixLength:&prefixLength],
-                   CLVMessageNone);
+    memcpy(datagram, &(uint32_t){1}, 4);
+    XCTAssertTrue(CLVDatagramMatchesType(nil, datagram, 148, CLVMessageInitiation));
+    XCTAssertFalse(CLVDatagramMatchesType(nil, datagram, 149, CLVMessageInitiation));
+    XCTAssertFalse(CLVDatagramMatchesType(nil, datagram, 148, CLVMessageTransport));
 }
 
 #pragma mark - Templates
@@ -226,6 +226,27 @@ static culvert_obfuscation Parameters(void) {
     [sent[7] getBytes:&header range:NSMakeRange(8, 4)];
     XCTAssertGreaterThanOrEqual(header, 9876543);
     XCTAssertLessThanOrEqual(header, 9876600);
+}
+
+/// With these header ranges, almost any data looks like a handshake message if
+/// it has the right length. It must arrive all the same.
+- (void)testDataThatLooksLikeAHandshakeMessage {
+    culvert_obfuscation parameters = {
+        .s1 = 15, .s2 = 32, .s3 = 20, .s4 = 8,
+        .h1 = "10-2000000000", .h2 = "2000000001-3000000000", .h3 = "3000000001-4294967295",
+    };
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
+                                                                   presharedKey:nil
+                                                                    obfuscation:&parameters]];
+    [link connect];
+    // These are as long as an initiation, a response and a cookie reply.
+    for (NSNumber *length in @[@(15 + 148), @(32 + 92), @(20 + 64)]) {
+        [link.b.delivered removeAllObjects];
+        for (uint32_t i = 0; i < 300; i++) {
+            [link from:link.a write:TestPacket(i, length.unsignedIntegerValue - 8 - 32 - 28)];
+        }
+        XCTAssertEqual(link.b.delivered.count, 300, @"length %@", length);
+    }
 }
 
 - (void)testObfuscatedTrafficSurvivesRekeying {
