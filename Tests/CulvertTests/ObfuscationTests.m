@@ -232,7 +232,7 @@ static culvert_obfuscation Parameters(void) {
 /// it has the right length. It must arrive all the same.
 - (void)testDataThatLooksLikeAHandshakeMessage {
     culvert_obfuscation parameters = {
-        .s1 = 15, .s2 = 32, .s3 = 20, .s4 = 8,
+        .s1 = 15, .s2 = 32, .s3 = 28, .s4 = 8,
         .h1 = "10-2000000000", .h2 = "2000000001-3000000000", .h3 = "3000000001-4294967295",
     };
     TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
@@ -240,7 +240,7 @@ static culvert_obfuscation Parameters(void) {
                                                                     obfuscation:&parameters]];
     [link connect];
     // These are as long as an initiation, a response and a cookie reply.
-    for (NSNumber *length in @[@(15 + 148), @(32 + 92), @(20 + 64)]) {
+    for (NSNumber *length in @[@(15 + 148), @(32 + 92), @(28 + 64)]) {
         [link.b.delivered removeAllObjects];
         for (uint32_t i = 0; i < 300; i++) {
             [link from:link.a write:TestPacket(i, length.unsignedIntegerValue - 8 - 32 - 28)];
