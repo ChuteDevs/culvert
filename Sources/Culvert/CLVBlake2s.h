@@ -3,6 +3,8 @@
  *
  * Original: https://github.com/BLAKE2/BLAKE2 (CC0 / OpenSSL / Apache-2.0)
  * The names have a prefix here so that they cannot clash with another copy.
+ *
+ * SPDX-License-Identifier: CC0-1.0
  */
 
 #ifndef CLV_BLAKE2S_H

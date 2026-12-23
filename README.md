@@ -135,6 +135,10 @@ swift test                        # or: swift test --sanitize=address
 Tests/Interop/run.sh              # connects to boringtun; needs cargo
 ```
 
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for vulnerabilities.
+
 ## License
 
 [BSD 3-Clause](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the work that Culvert builds on.

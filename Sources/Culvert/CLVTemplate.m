@@ -90,7 +90,8 @@ static NSData *_Nullable ParseHex(NSString *text) {
 
 + (nullable Element)elementWithBody:(NSString *)body length:(NSUInteger *)length reason:(NSString **)reason {
     NSMutableArray<NSString *> *words = [NSMutableArray array];
-    for (NSString *word in [body componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+    NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    for (NSString *word in [body componentsSeparatedByCharactersInSet:spaces]) {
         if (word.length > 0) {
             [words addObject:word];
         }

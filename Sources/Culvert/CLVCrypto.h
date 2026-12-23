@@ -16,7 +16,8 @@ void CLVWipe(void *bytes, size_t length);
 BOOL CLVEqual(const void *a, const void *b, size_t length);
 
 /// NO if the result is all zero, which means that the public key is not usable.
-BOOL CLVSharedSecret(uint8_t out[_Nonnull 32], const uint8_t privateKey[_Nonnull 32], const uint8_t publicKey[_Nonnull 32]);
+BOOL CLVSharedSecret(uint8_t out[_Nonnull 32], const uint8_t privateKey[_Nonnull 32],
+                     const uint8_t publicKey[_Nonnull 32]);
 
 /// BLAKE2s-256 of `a` followed by `b`.
 void CLVHash(uint8_t out[_Nonnull 32], const void *a, size_t aLength, const void *b, size_t bLength);

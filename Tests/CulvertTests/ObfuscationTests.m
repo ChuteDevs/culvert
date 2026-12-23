@@ -99,14 +99,16 @@ static culvert_obfuscation Parameters(void) {
 
 - (void)testTemplateWithFixedAndRandomBytes {
     NSString *reason = nil;
-    CLVTemplate *template = [CLVTemplate templateWithSpec:@"<r 2> text between tags <b 0x85800001><B dead>" reason:&reason];
+    CLVTemplate *template = [CLVTemplate templateWithSpec:@"<r 2> text between tags <b 0x85800001><B dead>"
+                                                   reason:&reason];
     XCTAssertEqual(template.length, 8);
     NSData *first = [template makeDatagram];
     NSMutableSet<NSData *> *starts = [NSMutableSet set];
     for (int i = 0; i < 20; i++) {
         NSData *datagram = [template makeDatagram];
         XCTAssertEqual(datagram.length, 8);
-        XCTAssertEqualObjects([datagram subdataWithRange:NSMakeRange(2, 6)], [first subdataWithRange:NSMakeRange(2, 6)]);
+        XCTAssertEqualObjects([datagram subdataWithRange:NSMakeRange(2, 6)],
+                              [first subdataWithRange:NSMakeRange(2, 6)]);
         [starts addObject:[datagram subdataWithRange:NSMakeRange(0, 2)]];
     }
     XCTAssertGreaterThan(starts.count, 1);
@@ -144,7 +146,9 @@ static culvert_obfuscation Parameters(void) {
 
 - (void)testObfuscatedTunnel {
     culvert_obfuscation parameters = Parameters();
-    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&parameters]];
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
+                                                                   presharedKey:nil
+                                                                    obfuscation:&parameters]];
     [link from:link.a write:TestPacket(1, 64)];
     [link from:link.b write:TestPacket(2, 64)];
     XCTAssertEqualObjects(link.b.delivered, @[TestPacket(1, 64)]);
@@ -172,7 +176,9 @@ static culvert_obfuscation Parameters(void) {
 
 - (void)testObfuscatedTrafficSurvivesRekeying {
     culvert_obfuscation parameters = Parameters();
-    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&parameters]];
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
+                                                                   presharedKey:nil
+                                                                    obfuscation:&parameters]];
     __block uint32_t tag = 0;
     [link runForSeconds:400 each:^(NSUInteger second) {
         [link from:link.a write:TestPacket(tag++, 64)];

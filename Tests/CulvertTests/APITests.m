@@ -81,11 +81,13 @@ static void CollectLog(int level, const char *message, void *context) {
     XCTAssertEqual(culvert_tick(peers[0].tunnel, small, sizeof(small), &type), CULVERT_ERR_BUFFER);
 
     NSData *packet = TestPacket(1, 1000);
-    XCTAssertEqual(culvert_write(peers[0].tunnel, packet.bytes, packet.length, buffer, 1000, &type), CULVERT_ERR_BUFFER);
+    XCTAssertEqual(culvert_write(peers[0].tunnel, packet.bytes, packet.length, buffer, 1000, &type),
+                   CULVERT_ERR_BUFFER);
     XCTAssertEqual([peers[0] drain].code, CULVERT_OK);
 
     NSData *initiation = [peers[0] write:packet].data;
-    XCTAssertEqual(culvert_read(peers[1].tunnel, NULL, 0, initiation.bytes, initiation.length, small, sizeof(small), &type),
+    XCTAssertEqual(culvert_read(peers[1].tunnel, NULL, 0, initiation.bytes, initiation.length,
+                                small, sizeof(small), &type),
                    CULVERT_ERR_BUFFER);
     NSData *response = [peers[1] read:initiation].data;
     XCTAssertEqual(response.length, 92);
@@ -98,7 +100,8 @@ static void CollectLog(int level, const char *message, void *context) {
     XCTAssertEqual(length, (int)packet.length + 32);
 
     NSData *datagram = [NSData dataWithBytes:buffer length:(NSUInteger)length];
-    XCTAssertEqual(culvert_read(peers[1].tunnel, NULL, 0, datagram.bytes, datagram.length, buffer, packet.length - 1, &type),
+    XCTAssertEqual(culvert_read(peers[1].tunnel, NULL, 0, datagram.bytes, datagram.length,
+                                buffer, packet.length - 1, &type),
                    CULVERT_ERR_BUFFER);
     XCTAssertEqual(type, CULVERT_PACKET_NONE);
     XCTAssertEqualObjects([peers[1] read:datagram].data, packet);
