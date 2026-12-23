@@ -19,7 +19,7 @@ It began as a port of Cloudflare's [boringtun](https://github.com/cloudflare/bor
 Add the package in Xcode, or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/ChuteDevs/culvert.git", branch: "master")
+.package(url: "https://github.com/ChuteDevs/culvert.git", from: "0.1.0")
 ```
 
 ## Use
