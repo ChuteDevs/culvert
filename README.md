@@ -4,7 +4,7 @@ The WireGuard protocol for Apple platforms, written in Objective-C with a C inte
 
 Culvert handles one peer: the handshake, encryption, rekeying, keepalives and timers. It does no I/O. You give it IP packets and UDP datagrams, and it gives you back datagrams to send and IP packets to deliver. That makes it fit into a packet tunnel provider, an app with its own network stack, or a test.
 
-It began as a port of Cloudflare's [boringtun](https://github.com/cloudflare/boringtun) and is tested against it.
+It began as a port of Cloudflare's [boringtun](https://github.com/cloudflare/boringtun) and is tested against it. For Android and the JVM, there is [Culvert for Kotlin](https://github.com/ChuteDevs/culvert-kotlin).
 
 - Works from Swift, Objective-C, C and C++ on iOS 13, macOS 11 and tvOS 13 or later
 - Preshared keys, persistent keepalive, cookies under load, roaming
