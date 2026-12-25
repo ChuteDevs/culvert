@@ -170,6 +170,11 @@ static void FillSequence(uint8_t *out, size_t length, uint32_t seed) {
     NSData *future = Hex(@"50000000000000ff3b9ac9ff");
     CLVNextTimestamp(timestamp, future.bytes);
     XCTAssertEqualObjects([NSData dataWithBytes:timestamp length:12], Hex(@"500000000000010000000000"));
+
+    // In place, which is how the handshake calls it.
+    memcpy(timestamp, future.bytes, 12);
+    CLVNextTimestamp(timestamp, timestamp);
+    XCTAssertEqualObjects([NSData dataWithBytes:timestamp length:12], Hex(@"500000000000010000000000"));
 }
 
 @end

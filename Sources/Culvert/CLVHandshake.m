@@ -90,28 +90,36 @@ enum { kCookieNonce = 8, kCookieSealed = 32 };
 
 #pragma mark - Timestamp
 
+static void WriteTimestamp(uint8_t timestamp[12], uint64_t seconds, uint32_t nanoseconds) {
+    seconds = CFSwapInt64HostToBig(seconds);
+    nanoseconds = CFSwapInt32HostToBig(nanoseconds);
+    memcpy(timestamp, &seconds, 8);
+    memcpy(timestamp + 8, &nanoseconds, 4);
+}
+
 void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
-    uint64_t seconds = CFSwapInt64HostToBig((uint64_t)now.tv_sec + 0x400000000000000aULL);
-    uint32_t nanoseconds = CFSwapInt32HostToBig((uint32_t)now.tv_nsec);
-    memcpy(timestamp, &seconds, 8);
-    memcpy(timestamp + 8, &nanoseconds, 4);
+
+    // `timestamp` may be the same buffer as `last`, so it is written at the end.
+    uint8_t next[CLV_TIMESTAMP_SIZE];
+    WriteTimestamp(next, (uint64_t)now.tv_sec + 0x400000000000000aULL, (uint32_t)now.tv_nsec);
 
     // Big-endian, so the byte order is also the time order.
-    if (memcmp(timestamp, last, CLV_TIMESTAMP_SIZE) > 0) {
-        return;
+    if (memcmp(next, last, CLV_TIMESTAMP_SIZE) <= 0) {
+        uint64_t seconds;
+        uint32_t nanoseconds;
+        memcpy(&seconds, last, 8);
+        memcpy(&nanoseconds, last + 8, 4);
+        seconds = CFSwapInt64BigToHost(seconds);
+        nanoseconds = CFSwapInt32BigToHost(nanoseconds) + 1;
+        if (nanoseconds >= NSEC_PER_SEC) {
+            nanoseconds = 0;
+            seconds++;
+        }
+        WriteTimestamp(next, seconds, nanoseconds);
     }
-    memcpy(&seconds, last, 8);
-    memcpy(&nanoseconds, last + 8, 4);
-    uint32_t next = CFSwapInt32BigToHost(nanoseconds) + 1;
-    if (next >= NSEC_PER_SEC) {
-        next = 0;
-        seconds = CFSwapInt64HostToBig(CFSwapInt64BigToHost(seconds) + 1);
-    }
-    nanoseconds = CFSwapInt32HostToBig(next);
-    memcpy(timestamp, &seconds, 8);
-    memcpy(timestamp + 8, &nanoseconds, 4);
+    memcpy(timestamp, next, CLV_TIMESTAMP_SIZE);
 }
 
 #pragma mark - Initiation that waits for a response
