@@ -198,6 +198,80 @@ static culvert_obfuscation Parameters(void) {
     XCTAssertEqual(culvert_prelude_length(peer.tunnel), 65507);
 }
 
+- (void)testEveryInitiationHasPreludes {
+    culvert_obfuscation parameters = {.jc = 3, .jmin = 10, .jmax = 20, .i1 = "<r 5>"};
+    TestPeer *peer = [TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&parameters][0];
+    XCTAssertEqual([peer write:TestPacket(1, 64)].code, 148);
+    XCTAssertEqual([peer takePreludes].count, 4);
+    TestClockAdvance(6.0);
+    XCTAssertEqual([peer tick].code, 148);
+    XCTAssertEqual([peer takePreludes].count, 4);
+    XCTAssertEqual([peer forceHandshake].code, 148);
+    XCTAssertEqual([peer takePreludes].count, 4);
+}
+
+- (void)testJunkOrTemplatesAloneAreEnough {
+    culvert_obfuscation junk = {.jc = 50, .jmin = 10, .jmax = 20};
+    TestPeer *peer = [TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&junk][0];
+    XCTAssertEqual([peer forceHandshake].code, 148);
+    NSArray<NSData *> *preludes = [peer takePreludes];
+    XCTAssertEqual(preludes.count, 50);
+    XCTAssertGreaterThan([NSSet setWithArray:[preludes valueForKey:@"length"]].count, 1);
+
+    culvert_obfuscation oneTemplate = {.i5 = "<r 5>"};
+    peer = [TestPeer pairWithKeepalive:0 presharedKey:nil obfuscation:&oneTemplate][0];
+    XCTAssertEqual([peer forceHandshake].code, 148);
+    XCTAssertEqual([peer takePreludes].count, 1);
+}
+
+/// A constant prefix would make the datagrams easy to recognize.
+- (void)testPrefixesAndJunkAreRandom {
+    culvert_obfuscation parameters = Parameters();
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0
+                                                                   presharedKey:nil
+                                                                    obfuscation:&parameters]];
+    [link connect];
+    [link from:link.a write:TestPacket(1, 64)];
+    [link connect];
+
+    NSMutableSet<NSData *> *initiations = [NSMutableSet set], *responses = [NSMutableSet set];
+    NSMutableSet<NSData *> *data = [NSMutableSet set], *junk = [NSMutableSet set];
+    for (NSData *datagram in link.a.sent) {
+        if (datagram.length == 15 + 148) {
+            [initiations addObject:[datagram subdataWithRange:NSMakeRange(0, 15)]];
+        } else if (datagram.length == 8 + 32 || datagram.length == 8 + 32 + TestPacket(1, 64).length) {
+            [data addObject:[datagram subdataWithRange:NSMakeRange(0, 8)]];
+        } else if (datagram.length >= 50 && datagram.length <= 100) {
+            [junk addObject:[datagram subdataWithRange:NSMakeRange(0, 16)]];
+        }
+    }
+    for (NSData *datagram in link.b.sent) {
+        if (datagram.length == 32 + 92) {
+            [responses addObject:[datagram subdataWithRange:NSMakeRange(0, 32)]];
+        }
+    }
+    // Two handshakes with four junk datagrams each, two keepalives and a packet.
+    XCTAssertEqual(initiations.count, 2);
+    XCTAssertEqual(responses.count, 2);
+    XCTAssertEqual(data.count, 3);
+    XCTAssertEqual(junk.count, 8);
+
+    NSMutableArray<NSData *> *replies = [NSMutableArray array];
+    for (int i = 0; i < 13; i++) {
+        NSData *initiation = [link.a forceHandshake].data;
+        uint8_t buffer[256];
+        int type = 0;
+        int length = culvert_read(link.b.tunnel, "source", 6, initiation.bytes, initiation.length,
+                                  buffer, sizeof(buffer), &type, NULL);
+        if (type == CULVERT_PACKET_COOKIE) {
+            XCTAssertEqual(length, 20 + 64);
+            [replies addObject:[NSData dataWithBytes:buffer length:20]];
+        }
+    }
+    XCTAssertGreaterThan(replies.count, 1);
+    XCTAssertEqual([NSSet setWithArray:replies].count, replies.count);
+}
+
 - (void)testObfuscatedTunnel {
     culvert_obfuscation parameters = Parameters();
     TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pairWithKeepalive:0

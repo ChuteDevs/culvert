@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #import "CLVBlake2s.h"
+#import "CLVBytes.h"
+#import "CLVClock.h"
 #import "CLVCrypto.h"
 #import "CLVHandshake.h"
 #import "CLVReplayWindow.h"
@@ -11,15 +13,6 @@
 @end
 
 @implementation CryptoTests
-
-static NSData *Hex(NSString *text) {
-    NSMutableData *data = [NSMutableData data];
-    for (NSUInteger i = 0; i < text.length; i += 2) {
-        uint8_t byte = (uint8_t)strtoul([text substringWithRange:NSMakeRange(i, 2)].UTF8String, NULL, 16);
-        [data appendBytes:&byte length:1];
-    }
-    return data;
-}
 
 static void FillSequence(uint8_t *out, size_t length, uint32_t seed) {
     uint32_t a = 0xDEAD4BAD * seed, b = 1;
@@ -53,7 +46,7 @@ static void FillSequence(uint8_t *out, size_t length, uint32_t seed) {
     }
     clv_blake2s_final(&state, digest, 32);
     XCTAssertEqualObjects([NSData dataWithBytes:digest length:32],
-                          Hex(@"6a411f08ce25adcdfb02aba641451cec53c598b24f4fc787fbdc88797f4c1dfe"));
+                          TestHex(@"6a411f08ce25adcdfb02aba641451cec53c598b24f4fc787fbdc88797f4c1dfe"));
 }
 
 /// Expected values computed with Python's hmac and hashlib.
@@ -64,15 +57,15 @@ static void FillSequence(uint8_t *out, size_t length, uint32_t seed) {
     }
     CLVHMAC(out1, key, "culvert", 7);
     XCTAssertEqualObjects([NSData dataWithBytes:out1 length:32],
-                          Hex(@"887cf271910fdb8cfa25e1928c73cf9ad294f7d6c7f4086e9d686d818c861371"));
+                          TestHex(@"887cf271910fdb8cfa25e1928c73cf9ad294f7d6c7f4086e9d686d818c861371"));
 
     CLVDeriveKeys(key, "culvert", 7, out1, out2, out3);
-    NSData *first = Hex(@"2d0ef2c25030e01b17555db16235342b6df74ba260115fbb3c25b88f16c046d9");
+    NSData *first = TestHex(@"2d0ef2c25030e01b17555db16235342b6df74ba260115fbb3c25b88f16c046d9");
     XCTAssertEqualObjects([NSData dataWithBytes:out1 length:32], first);
     XCTAssertEqualObjects([NSData dataWithBytes:out2 length:32],
-                          Hex(@"a5df47335885e03a8d824bce38b0275f9077e778e9a063be2037de787db815f8"));
+                          TestHex(@"a5df47335885e03a8d824bce38b0275f9077e778e9a063be2037de787db815f8"));
     XCTAssertEqualObjects([NSData dataWithBytes:out3 length:32],
-                          Hex(@"883a6b346e5628783cd2c3131e3c188cab2e6c034a1940cbf9f73dc110bedf16"));
+                          TestHex(@"883a6b346e5628783cd2c3131e3c188cab2e6c034a1940cbf9f73dc110bedf16"));
 
     // In place, as the handshake uses it.
     CLVDeriveKeys(key, "culvert", 7, key, NULL, NULL);
@@ -81,15 +74,15 @@ static void FillSequence(uint8_t *out, size_t length, uint32_t seed) {
 
 /// RFC 7748, section 6.1.
 - (void)testKeyAgreement {
-    NSData *privateA = Hex(@"77076d0a7318a57d3c16c17251b26645" "df4c2f87ebc0992ab177fba51db92c2a");
-    NSData *publicB = Hex(@"de9edb7d7b7dc1b4d35b61c2ece43537" "3f8343c85b78674dadfc7e146f882b4f");
+    NSData *privateA = TestHex(@"77076d0a7318a57d3c16c17251b26645" "df4c2f87ebc0992ab177fba51db92c2a");
+    NSData *publicB = TestHex(@"de9edb7d7b7dc1b4d35b61c2ece43537" "3f8343c85b78674dadfc7e146f882b4f");
     uint8_t out[32];
     culvert_derive_public_key(privateA.bytes, out);
     XCTAssertEqualObjects([NSData dataWithBytes:out length:32],
-                          Hex(@"8520f0098930a754748b7ddcb43ef75a" "0dbf3a0d26381af4eba4a98eaa9b4e6a"));
+                          TestHex(@"8520f0098930a754748b7ddcb43ef75a" "0dbf3a0d26381af4eba4a98eaa9b4e6a"));
     XCTAssertTrue(CLVSharedSecret(out, privateA.bytes, publicB.bytes));
     XCTAssertEqualObjects([NSData dataWithBytes:out length:32],
-                          Hex(@"4a5d9d5ba4ce2de1728e3bf480350f25" "e07e21c947d19e3376f09b3c1e161742"));
+                          TestHex(@"4a5d9d5ba4ce2de1728e3bf480350f25" "e07e21c947d19e3376f09b3c1e161742"));
 
     uint8_t zero[32] = {0};
     XCTAssertFalse(CLVSharedSecret(out, privateA.bytes, zero));
@@ -167,14 +160,50 @@ static void FillSequence(uint8_t *out, size_t length, uint32_t seed) {
     }
 
     // The clock was set back. 999999999 nanoseconds carry over into the seconds.
-    NSData *future = Hex(@"50000000000000ff3b9ac9ff");
+    NSData *future = TestHex(@"50000000000000ff3b9ac9ff");
     CLVNextTimestamp(timestamp, future.bytes);
-    XCTAssertEqualObjects([NSData dataWithBytes:timestamp length:12], Hex(@"500000000000010000000000"));
+    XCTAssertEqualObjects([NSData dataWithBytes:timestamp length:12], TestHex(@"500000000000010000000000"));
 
     // In place, which is how the handshake calls it.
     memcpy(timestamp, future.bytes, 12);
     CLVNextTimestamp(timestamp, timestamp);
-    XCTAssertEqualObjects([NSData dataWithBytes:timestamp length:12], Hex(@"500000000000010000000000"));
+    XCTAssertEqualObjects([NSData dataWithBytes:timestamp length:12], TestHex(@"500000000000010000000000"));
+}
+
+- (void)testTimestampIsTheCurrentTime {
+    uint8_t timestamp[12], none[12] = {0};
+    CLVNextTimestamp(timestamp, none);
+    uint64_t seconds = 0;
+    uint32_t nanoseconds = 0;
+    for (int i = 0; i < 8; i++) {
+        seconds = seconds << 8 | timestamp[i];
+    }
+    for (int i = 8; i < 12; i++) {
+        nanoseconds = nanoseconds << 8 | timestamp[i];
+    }
+    XCTAssertLessThan(nanoseconds, 1000000000);
+    // 1970 in TAI64, with the 10 seconds between TAI and UTC at that time.
+    int64_t age = (int64_t)time(NULL) - (int64_t)(seconds - 0x400000000000000aULL);
+    XCTAssertGreaterThanOrEqual(age, 0);
+    XCTAssertLessThanOrEqual(age, 1);
+}
+
+/// All other tests replace the clock.
+- (void)testClockCountsSeconds {
+    double start = CLVNow();
+    usleep(50000);
+    double elapsed = CLVNow() - start;
+    XCTAssertGreaterThan(elapsed, 0.04);
+    XCTAssertLessThan(elapsed, 5.0);
+}
+
+- (void)testNumbersAreLittleEndian {
+    uint8_t bytes[14] = {0};
+    CLVWriteUInt32(bytes + 1, 0x81828384);
+    CLVWriteUInt64(bytes + 5, 0x8182838485868788);
+    XCTAssertEqualObjects([NSData dataWithBytes:bytes length:14], TestHex(@"00848382818887868584838281" @"00"));
+    XCTAssertEqual(CLVReadUInt32(bytes + 1), 0x81828384);
+    XCTAssertEqual(CLVReadUInt64(bytes + 5), 0x8182838485868788);
 }
 
 @end

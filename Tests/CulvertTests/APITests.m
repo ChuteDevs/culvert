@@ -1,6 +1,8 @@
 // Copyright (c) 2026 ChuteDevs. All rights reserved.
 // SPDX-License-Identifier: BSD-3-Clause
 
+#import "CLVBytes.h"
+#import "CLVCrypto.h"
 #import "TestSupport.h"
 
 /// Edge cases of the C functions, load handling and hostile input.
@@ -73,6 +75,40 @@ static void CollectLog(int level, const char *message, void *context) {
     ]));
 }
 
+/// The upper 24 bits of the number that tells sessions apart are the index of
+/// the tunnel.
+- (void)testMessagesCarryTheIndex {
+    uint8_t keyA[32], publicA[32], keyB[32], publicB[32];
+    culvert_generate_private_key(keyA);
+    culvert_derive_public_key(keyA, publicA);
+    culvert_generate_private_key(keyB);
+    culvert_derive_public_key(keyB, publicB);
+    culvert_tunnel *a = culvert_new(keyA, publicB, NULL, 0, 0xabcdef, NULL);
+    // Only the lower 24 bits count.
+    culvert_tunnel *b = culvert_new(keyB, publicA, NULL, 0, 0xff123456, NULL);
+    uint8_t initiation[148], response[148], keepalive[148], buffer[148];
+    int type = 0;
+
+    XCTAssertEqual(culvert_force_handshake(a, initiation, sizeof(initiation), &type), 148);
+    XCTAssertEqual(culvert_read(b, NULL, 0, initiation, 148, response, sizeof(response), &type, NULL), 92);
+    XCTAssertEqual(CLVReadUInt32(response + 8) >> 8, 0xabcdef);
+    XCTAssertEqual(culvert_read(a, NULL, 0, response, 92, keepalive, sizeof(keepalive), &type, NULL), 32);
+    XCTAssertEqual(CLVReadUInt32(keepalive + 4) >> 8, 0x123456);
+    XCTAssertEqual(culvert_read(b, NULL, 0, keepalive, 32, buffer, sizeof(buffer), &type, NULL), CULVERT_OK);
+    NSData *packet = TestPacket(1, 64);
+    XCTAssertEqual(culvert_write(b, packet.bytes, packet.length, buffer, sizeof(buffer), &type), 124);
+    XCTAssertEqual(CLVReadUInt32(buffer + 4) >> 8, 0xabcdef);
+
+    for (int i = 0; i < 11; i++) {
+        culvert_force_handshake(a, initiation, sizeof(initiation), &type);
+        culvert_read(b, "a", 1, initiation, 148, buffer, sizeof(buffer), &type, NULL);
+    }
+    XCTAssertEqual(type, CULVERT_PACKET_COOKIE);
+    XCTAssertEqual(CLVReadUInt32(buffer + 4) >> 8, 0xabcdef);
+    culvert_free(a);
+    culvert_free(b);
+}
+
 #pragma mark - Buffers
 
 - (void)testSmallBuffersConsumeNothing {
@@ -120,6 +156,36 @@ static void CollectLog(int level, const char *message, void *context) {
     XCTAssertEqual([link.b read:datagram].code, CULVERT_ERR_PACKET);
 }
 
+- (void)testDatagramsOfAnyLength {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    for (NSUInteger length = 0; length <= 200; length++) {
+        for (uint32_t type = 0; type <= 5; type++) {
+            NSMutableData *datagram = [NSMutableData dataWithLength:length];
+            if (length >= 4) {
+                CLVWriteUInt32(datagram.mutableBytes, type);
+            }
+            XCTAssertEqual([link.b read:datagram].code, CULVERT_ERR_PACKET, @"type %u, %lu bytes", type,
+                           (unsigned long)length);
+        }
+    }
+    XCTAssertEqual([link.b read:[link.a write:TestPacket(1, 64)].data].type, CULVERT_PACKET_IPV4);
+}
+
+/// A counter that nobody may use, or one far ahead, must not move the window.
+- (void)testCountersThatAreTooHigh {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    NSData *datagram = [link.a write:TestPacket(1, 64)].data;
+    const uint64_t counters[] = {UINT64_MAX, UINT64_MAX - ((uint64_t)1 << 13), (uint64_t)1 << 63, 5000};
+    for (size_t i = 0; i < sizeof(counters) / sizeof(counters[0]); i++) {
+        NSMutableData *changed = [datagram mutableCopy];
+        CLVWriteUInt64((uint8_t *)changed.mutableBytes + 8, counters[i]);
+        XCTAssertEqual([link.b read:changed].code, CULVERT_ERR_PACKET, @"%llu", counters[i]);
+    }
+    XCTAssertEqual([link.b read:datagram].type, CULVERT_PACKET_IPV4);
+}
+
 #pragma mark - Keys
 
 - (void)testNewPrivateKey {
@@ -160,6 +226,14 @@ static void CollectLog(int level, const char *message, void *context) {
     XCTAssertEqual(culvert_set_private_key(peers[1].tunnel, peers[1].privateKey.bytes, NULL), CULVERT_OK);
     XCTAssertEqual([peers[1] read:initiation].code, CULVERT_ERR_HANDSHAKE);
     XCTAssertEqual([peers[1] read:[peers[0] forceHandshake].data].code, 92);
+}
+
+- (void)testNewPrivateKeyEndsOldSessions {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    NSData *late = [link.a write:TestPacket(1, 64)].data;
+    XCTAssertEqual(culvert_set_private_key(link.b.tunnel, link.b.privateKey.bytes, NULL), CULVERT_OK);
+    XCTAssertEqual([link.b read:late].code, CULVERT_ERR_PACKET);
 }
 
 #pragma mark - Authentication
@@ -288,6 +362,22 @@ static void CollectLog(int level, const char *message, void *context) {
     XCTAssertEqual([self deliver:initiation to:peers[1] from:@"192.0.2.1" reply:NULL], 92);
 }
 
+/// B starts and is under load, so the response of A has to carry the cookie of B.
+- (void)testCookieForAResponse {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    TestPeer *a = peers[0], *b = peers[1];
+    for (int i = 0; i < 10; i++) {
+        [self deliver:TestForgedInitiation(b.publicKey.bytes) to:b from:@"a" reply:NULL];
+    }
+    NSData *first = [a read:[b forceHandshake].data].data;
+    NSData *reply = nil;
+    XCTAssertEqual([self deliver:first to:b from:@"a" reply:&reply], 64);
+    XCTAssertEqual(TestMessageType(reply), 3);
+    XCTAssertEqual([a read:reply].code, CULVERT_OK);
+    NSData *second = [a read:[b forceHandshake].data].data;
+    XCTAssertEqual([self deliver:second to:b from:@"a" reply:NULL], 32);
+}
+
 - (void)testCookieExpires {
     NSArray<TestPeer *> *peers = [TestPeer pair];
     NSData *reply = nil;
@@ -301,6 +391,33 @@ static void CollectLog(int level, const char *message, void *context) {
     TestClockAdvance(120.0);
     initiation = [peers[0] forceHandshake].data;
     XCTAssertEqual(memcmp((const uint8_t *)initiation.bytes + 132, zero, 16), 0);
+}
+
+/// The cookie that B makes for one source, taken out of its reply.
+- (NSData *)cookieFrom:(TestPeer *)b for:(TestPeer *)a {
+    NSData *initiation = nil, *reply = nil;
+    for (int i = 0; i < 11; i++) {
+        initiation = [a forceHandshake].data;
+        [self deliver:initiation to:b from:@"a" reply:&reply];
+    }
+    const uint8_t *message = reply.bytes;
+    uint8_t key[32], cookie[16];
+    CLVHash(key, "cookie--", 8, b.publicKey.bytes, 32);
+    XCTAssertEqual(reply.length, 64);
+    XCTAssertTrue(CLVOpenCookie(cookie, key, message + 8, message + 32, (const uint8_t *)initiation.bytes + 116));
+    return [NSData dataWithBytes:cookie length:sizeof(cookie)];
+}
+
+- (void)testCookieSecretChanges {
+    NSArray<TestPeer *> *peers = [TestPeer pair];
+    // Another test may have made the current secret. After this it is a new one.
+    [self cookieFrom:peers[1] for:peers[0]];
+    TestClockAdvance(120.0);
+    NSData *first = [self cookieFrom:peers[1] for:peers[0]];
+    TestClockAdvance(119.0);
+    XCTAssertEqualObjects([self cookieFrom:peers[1] for:peers[0]], first);
+    TestClockAdvance(1.0);
+    XCTAssertNotEqualObjects([self cookieFrom:peers[1] for:peers[0]], first);
 }
 
 - (void)testLimitWithoutASource {

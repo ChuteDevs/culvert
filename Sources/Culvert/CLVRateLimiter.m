@@ -25,7 +25,8 @@ static void MakeCookie(uint8_t cookie[CLV_MAC_SIZE], NSData *source) {
 
     double now = CLVNow();
     os_unfair_lock_lock(&lock);
-    if (now - createdAt >= CLV_COOKIE_LIFETIME) {
+    // The clock goes back only when a test replaces it.
+    if (now < createdAt || now - createdAt >= CLV_COOKIE_LIFETIME) {
         CLVRandomBytes(secret, sizeof(secret));
         createdAt = now;
     }

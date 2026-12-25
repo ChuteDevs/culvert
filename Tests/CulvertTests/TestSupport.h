@@ -19,6 +19,9 @@ uint32_t TestPacketTag(NSData *packet);
 /// Message type of a plain WireGuard datagram.
 uint32_t TestMessageType(NSData *datagram);
 
+/// Bytes from hexadecimal digits.
+NSData *TestHex(NSString *text);
+
 /// What one API call returned.
 @interface TestOutput : NSObject
 @property (nonatomic) int code;
@@ -49,12 +52,18 @@ uint32_t TestMessageType(NSData *datagram);
 - (TestOutput *)drain;
 - (TestOutput *)tick;
 - (TestOutput *)forceHandshake;
+/// The datagrams to send before the initiation that was just made.
+- (NSArray<NSData *> *)takePreludes;
 
 @end
 
 /// An initiation that anyone could make who knows this public key. The mac is
 /// valid, and the rest is random.
 NSData *TestForgedInitiation(const uint8_t *publicKey);
+
+/// Make the first mac of a handshake message valid again after a change. Anyone
+/// can do that who knows the public key of the receiver.
+void TestRenewMAC(NSMutableData *message, const uint8_t *publicKey);
 
 /// Carries datagrams between two peers.
 @interface TestLink : NSObject

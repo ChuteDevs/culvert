@@ -36,15 +36,30 @@ uint32_t TestMessageType(NSData *datagram) {
     return type;
 }
 
+NSData *TestHex(NSString *text) {
+    NSMutableData *data = [NSMutableData data];
+    for (NSUInteger i = 0; i < text.length; i += 2) {
+        uint8_t byte = (uint8_t)strtoul([text substringWithRange:NSMakeRange(i, 2)].UTF8String, NULL, 16);
+        [data appendBytes:&byte length:1];
+    }
+    return data;
+}
+
 NSData *TestForgedInitiation(const uint8_t *publicKey) {
     NSMutableData *message = [NSMutableData dataWithLength:148];
     uint8_t *m = message.mutableBytes;
     arc4random_buf(m, 116);
     CLVWriteUInt32(m, 1);
+    TestRenewMAC(message, publicKey);
+    return message;
+}
+
+void TestRenewMAC(NSMutableData *message, const uint8_t *publicKey) {
+    uint8_t *m = message.mutableBytes;
+    size_t length = message.length - 32;
     uint8_t key[32];
     CLVHash(key, "mac1----", 8, publicKey, 32);
-    CLVMAC(m + 116, key, sizeof(key), m, 116);
-    return message;
+    CLVMAC(m + length, key, sizeof(key), m, length);
 }
 
 @implementation TestOutput
