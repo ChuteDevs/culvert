@@ -42,8 +42,8 @@ void CLVNextTimestamp(uint8_t timestamp[_Nonnull 12], const uint8_t last[_Nonnul
                                         with:(uint8_t *)response
                                   localIndex:(uint32_t (^)(void))makeLocalIndex;
 
-/// nil if this does not answer one of our last two initiations. `roundTripTime`
-/// is set on success.
+/// nil if this does not answer one of our last two initiations, or comes too
+/// late. `roundTripTime` is set on success.
 - (nullable CLVSession *)readResponse:(const uint8_t *)message roundTripTime:(double *)roundTripTime;
 
 /// Keep the cookie for our next messages. NO if it does not answer our last one.

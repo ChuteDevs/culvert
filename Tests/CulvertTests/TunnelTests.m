@@ -249,6 +249,40 @@ static NSUInteger CountOfType(NSArray<NSData *> *datagrams, uint32_t type) {
     XCTAssertEqual([peers[0] read:response.data].code, 32);
 }
 
+/// The initiation of the peer ends ours. The response to ours may still be on its
+/// way, but one that was held back must not start a session much later.
+- (void)testResponseToAnInitiationThatIsNoLongerRepeated {
+    for (NSNumber *delay in @[@9.0, @10.0]) {
+        TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+        TestOutput *response = [link.b read:[link.a forceHandshake].data];
+        TestClockAdvance(1.0);
+        [link from:link.b send:[link.b forceHandshake]];
+        TestClockAdvance(delay.doubleValue - 1.0);
+        int expected = delay.doubleValue < 10 ? 32 : CULVERT_ERR_HANDSHAKE;
+        XCTAssertEqual([link.a read:response.data].code, expected, @"after %@ seconds", delay);
+    }
+}
+
+/// No tick has removed the initiation by then.
+- (void)testResponseThatComesTooLateIsRejected {
+    for (NSNumber *delay in @[@89.0, @90.0]) {
+        NSArray<TestPeer *> *peers = [TestPeer pair];
+        TestOutput *response = [peers[1] read:[peers[0] forceHandshake].data];
+        TestClockAdvance(delay.doubleValue);
+        int expected = delay.doubleValue < 90 ? 32 : CULVERT_ERR_HANDSHAKE;
+        XCTAssertEqual([peers[0] read:response.data].code, expected, @"after %@ seconds", delay);
+    }
+}
+
+/// Both peers start at the same moment, and a response takes longer than the five
+/// seconds after which an initiation is repeated.
+- (void)testInitiationsThatCrossOnASlowLink {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link runForSeconds:60 withDelay:3.0];
+    XCTAssertGreaterThanOrEqual(link.a.delivered.count, 50);
+    XCTAssertGreaterThanOrEqual(link.b.delivered.count, 50);
+}
+
 - (void)testReplayedInitiationIsRejected {
     NSArray<TestPeer *> *peers = [TestPeer pair];
     TestOutput *initiation = [peers[0] forceHandshake];

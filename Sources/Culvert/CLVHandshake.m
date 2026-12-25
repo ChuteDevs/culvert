@@ -124,12 +124,18 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
 
 #pragma mark - Initiation that waits for a response
 
+/// How long the response may take once we no longer repeat an initiation. While
+/// we repeat it, an initiation is one of the last two for at least this long.
+static const double kLateResponseTime = 2 * CLV_REKEY_TIMEOUT;
+
 @interface CLVPendingInitiation : NSObject {
 @public
     uint32_t _localIndex;
     uint8_t _ephemeralPrivateKey[CLV_KEY_SIZE];
     NoiseState _state;
     double _sentAt;
+    /// A response that arrives later is not accepted.
+    double _answerBy;
 }
 @end
 
@@ -218,7 +224,7 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
 }
 
 - (void)discardOldInitiation {
-    if (_previous && CLVNow() - _previous->_sentAt >= CLV_REKEY_ATTEMPT_TIME) {
+    if (_previous && CLVNow() >= _previous->_answerBy) {
         _previous = nil;
     }
 }
@@ -229,6 +235,7 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
     CLVPendingInitiation *pending = [[CLVPendingInitiation alloc] init];
     pending->_localIndex = localIndex;
     pending->_sentAt = CLVNow();
+    pending->_answerBy = pending->_sentAt + CLV_REKEY_ATTEMPT_TIME;
     culvert_generate_private_key(pending->_ephemeralPrivateKey);
 
     NoiseState state = NoiseStart(_peerPublicKey);
@@ -274,6 +281,11 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
     } else if (_previous && _previous->_localIndex == localIndex) {
         pending = _previous;
     } else {
+        return nil;
+    }
+    // Held back and delivered later, a response would start a session that the
+    // peer may no longer have, and everything we send would be lost in it.
+    if (CLVNow() >= pending->_answerBy) {
         return nil;
     }
 
@@ -326,7 +338,9 @@ void CLVNextTimestamp(uint8_t timestamp[12], const uint8_t last[12]) {
 
     if (session && _current) {
         // Both sides have started a handshake. Stop repeating ours, but accept
-        // the response to it: the peer may already be using that session.
+        // the response to it for a while: the peer may already be using that
+        // session.
+        _current->_answerBy = MIN(_current->_answerBy, _current->_sentAt + kLateResponseTime);
         _previous = _current;
         _current = nil;
     }
