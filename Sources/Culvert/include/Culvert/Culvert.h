@@ -34,8 +34,9 @@ enum {
     CULVERT_ERR_PACKET = -3,
     /// A handshake message was rejected, or one could not be created.
     CULVERT_ERR_HANDSHAKE = -4,
-    /// The peer has not answered for too long. Sessions and queued packets are
-    /// gone. The next culvert_write starts over.
+    /// The peer has not answered for too long. Queued packets are gone, and the
+    /// next culvert_write starts over. Sessions that are not too old yet still
+    /// accept what the peer sends.
     CULVERT_ERR_EXPIRED = -5,
     /// Dropped because there were too many handshake messages: from this source,
     /// or in total if `source` is NULL.

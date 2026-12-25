@@ -85,6 +85,13 @@
     for (NSUInteger i = 0; i < CLV_SESSION_COUNT; i++) {
         _sessions[i] = nil;
     }
+    [self stopSending];
+}
+
+/// Drop what is waiting, and send nothing until there is a reason again. The
+/// sessions can still receive: maybe the peer could not reach us either, and
+/// then it still has them. The one that it uses becomes current again.
+- (void)stopSending {
     _current = nil;
     [_queue removeAllObjects];
     _preludeIndex = _obfuscation.preludeCount;
@@ -483,7 +490,7 @@
 
     switch ([_timers nextEventWithSession:_current != nil handshakeInProgress:_handshake.isInProgress]) {
         case CLVTimerEventGiveUp:
-            [self forgetEverything];
+            [self stopSending];
             CLVLog(CULVERT_LOG_INFO, @"[%u] the peer does not answer, giving up", _index);
             return CULVERT_ERR_EXPIRED;
 

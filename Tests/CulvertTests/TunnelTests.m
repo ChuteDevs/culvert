@@ -399,6 +399,30 @@ static NSUInteger CountOfType(NSArray<NSData *> *datagrams, uint32_t type) {
     XCTAssertEqualObjects(Tags(link.b.delivered), @[@3]);
 }
 
+/// The peer may not have been able to reach us either. Then it still has the
+/// session, and what it sends must not be lost until it notices.
+- (void)testGivingUpKeepsSessionsThatCanStillReceive {
+    TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
+    [link connect];
+    NSData *first = [link.a write:TestPacket(1, 64)].data;
+    NSData *second = [link.a write:TestPacket(2, 64)].data;
+    [link.b forceHandshake];
+    TestClockAdvance(90.0);
+    XCTAssertEqual([link.b tick].code, CULVERT_ERR_EXPIRED);
+
+    // B starts over as soon as it has something to send.
+    XCTAssertEqual([link.b write:TestPacket(3, 64)].code, 148);
+    TestOutput *output = [link.b read:first];
+    XCTAssertEqual(output.type, CULVERT_PACKET_IPV4);
+    XCTAssertTrue(output.isAuthenticated);
+    // A has used the session, so B sends with it again.
+    [link from:link.b send:[link.b drain]];
+    XCTAssertEqualObjects(Tags(link.a.delivered), @[@3]);
+
+    TestClockAdvance(90.0);
+    XCTAssertEqual([link.b read:second].code, CULVERT_ERR_PACKET);
+}
+
 - (void)testTrafficSurvivesRekeying {
     TestLink *link = [[TestLink alloc] initWithPeers:[TestPeer pair]];
     [link connect];
